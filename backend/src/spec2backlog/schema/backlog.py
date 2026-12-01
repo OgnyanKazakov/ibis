@@ -90,7 +90,7 @@ class Epic(EpicDraft):
 
 
 class Backlog(_StrictModel):
-    project_key: str = Field(min_length=1, description='Jira project key the backlog targets, e.g. "PAY".')
+    project_key: str = Field(min_length=1, description='Jira project key the backlog targets, e.g. "LM".')
     epics: list[Epic] = Field(description="Ordered epics of the backlog.")
     open_questions: list[str] = Field(
         description="Gaps or ambiguities found in the spec. List them here instead of inventing requirements."

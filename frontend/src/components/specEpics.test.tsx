@@ -19,8 +19,8 @@ describe("Spec step", () => {
     const propose = screen.getByRole("button", { name: "Propose epics" }) as HTMLButtonElement;
     expect(propose.disabled).toBe(true);
     await userEvent.type(screen.getByRole("textbox", { name: "PRD (markdown or plain text)" }), "# Receipts");
-    await userEvent.type(key, "pay");
-    expect((key as HTMLInputElement).value).toBe("PAY");
+    await userEvent.type(key, "lm");
+    expect((key as HTMLInputElement).value).toBe("LM");
     expect(propose.disabled).toBe(false);
     expect(fake.callsTo("GET /api/jira/projects")).toHaveLength(0);
   });

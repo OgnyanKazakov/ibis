@@ -12,7 +12,7 @@ These checks run **only on a machine that can reach the real vLLM server and a r
 ## Rules for whoever runs this
 
 1. **Run the sections in order: P → V → J → U.** Inside a section, run the checks in order. If a check fails, stop that section and record the failure. Later sections may still run only if they don't depend on it (the dependencies are listed per check).
-2. **Use a dedicated Jira test project only.** It is called `TEST` below, so substitute its real key everywhere. Never point these checks at a team's working project. Every issue created here carries a run label `s2b-…`, so it can be found and removed (check J9).
+2. **Use a dedicated Jira test project only.** It is called `TEST` below, so substitute its real key everywhere. Our project keys are two letters and issue keys are that prefix plus a sequential number (for example `LM-8888`), so expect keys like `<KEY>-1234` in every result. The tool never builds keys itself: it records whatever key Jira returns. Never point these checks at a team's working project. Every issue created here carries a run label `s2b-…`, so it can be found and removed (check J9).
 3. **Never change code to make a check pass.** Most failures are fixed by a setting. The "On failure" line of each check names which one. If a check needs a code change, record the exact error and evidence, and stop. The fix goes through OpenSpec on the development side.
 4. **Never paste secrets into evidence, screenshots, issues or commits.** Tokens live only in `backend/.env`. Before saving a screenshot, check that no token, password or personal data is visible.
 5. **Restart the backend after every `.env` change.** Settings are read once at startup.

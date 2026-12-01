@@ -140,6 +140,10 @@ The service SHALL expose these endpoints:
 - **WHEN** a client posts the sample backlog to `/api/jira/runs` against a mocked Jira that accepts everything
 - **THEN** the response is 200 with status `completed`, and every item has a key and URL
 
+#### Scenario: Background start
+- **WHEN** a client posts the sample backlog to `/api/jira/runs` with `background` set to true
+- **THEN** the response is 202 with the run's ID, and polling `GET /api/jira/runs/{id}` eventually returns status `completed`
+
 ### Requirement: Jira API status codes
 A failed or partial run SHALL still return 200 with its status. Missing Jira configuration SHALL return 503 naming the missing settings. An unknown run SHALL return 404. A concurrent execution SHALL return 409.
 
@@ -154,3 +158,21 @@ A failed or partial run SHALL still return 200 with its status. Missing Jira con
 #### Scenario: Unknown run
 - **WHEN** `/api/jira/runs/nope/resume` is called
 - **THEN** the response is 404
+
+### Requirement: Background execution
+Start and resume requests SHALL accept a `background` flag, which defaults to false. When it is true, the service SHALL record the run, answer 202 with the run's current view, and execute the run after responding. While the run executes, reads SHALL show each item's progress. Without the flag, behavior SHALL be unchanged.
+
+#### Scenario: Progress visible while running
+- **WHEN** a background run has created 4 of 16 items
+- **THEN** reading the run returns status `running` with 4 items `created`
+
+#### Scenario: Background resume of a busy run
+- **WHEN** a background resume is requested while the run is executing
+- **THEN** the request is rejected with 409
+
+### Requirement: Run linked to its draft
+A start request SHALL accept an optional draft ID. The run SHALL record it, and the run view SHALL include it. An unknown draft ID SHALL be rejected with 404 before anything is written to Jira.
+
+#### Scenario: Unknown draft
+- **WHEN** a run is started with draft ID `nope`
+- **THEN** the response is 404 and no Jira request is made

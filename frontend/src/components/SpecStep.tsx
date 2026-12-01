@@ -46,7 +46,7 @@ function ProjectPicker({ draft, onChange }: { draft: Draft; onChange: (key: stri
         <input
           id="field-project-project_key"
           value={draft.project_key}
-          placeholder="e.g. PAY"
+          placeholder="e.g. LM"
           onChange={(e) => onChange(e.target.value.trim().toUpperCase())}
         />
       </label>
