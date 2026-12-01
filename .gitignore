@@ -224,3 +224,6 @@ __marimo__/
 
 # Spec-to-Backlog run database
 data/
+
+# Target-environment check evidence (may contain internal Jira data)
+docs/target-env-evidence/

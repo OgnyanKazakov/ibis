@@ -102,3 +102,17 @@ def test_end_to_end_pass1_edit_pass2() -> None:
     assert result.epics[1].tickets[1].depends_on == ["E2-T1"]
     # pass-1 questions kept, pass-2 duplicate (lower-cased) merged away, new one appended
     assert len(result.open_questions) == 3
+
+
+def test_fake_provider_without_script_is_502_model_unavailable() -> None:
+    from fastapi.testclient import TestClient
+
+    from spec2backlog.config import load_settings
+    from spec2backlog.llm import FakeLLMClient
+    from spec2backlog.main import create_app
+
+    api = TestClient(create_app(load_settings(llm_provider="fake"), FakeLLMClient()))
+    response = api.post("/api/propose/epics", json={"spec_text": "# PRD", "project_key": "EXP"})
+    assert response.status_code == 502
+    assert response.json()["error"] == "model_unavailable"
+    assert "LLM_PROVIDER=fake" in response.json()["message"]

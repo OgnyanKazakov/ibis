@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import json
 from typing import Any
@@ -46,6 +47,9 @@ class FakeJira:
     ``fail_on`` maps the n-th create call (1-based, issues and links counted
     together) to a behaviour: an int status code, or "lost" (Jira creates the
     issue but the client sees a connection error).
+
+    ``pause_before`` holds the n-th write until ``release`` is set, after
+    setting ``paused``, so a test can look at a run while it is executing.
     """
 
     def __init__(
@@ -57,6 +61,7 @@ class FakeJira:
         issue_types: tuple[str, ...] = ("Epic", "Story", "Task", "Spike", "Bug", "Sub-task"),
         search_path: str = "/rest/api/2/search/jql",
         fail_on: dict[int, Any] | None = None,
+        pause_before: int | None = None,
     ) -> None:
         self.base = base_url
         self.project = project
@@ -67,6 +72,9 @@ class FakeJira:
         self.create_calls: list[tuple[str, dict[str, Any]]] = []  # (path, body) of every write attempt
         self._counter = itertools.count(1)
         self._writes = 0
+        self.pause_before = pause_before
+        self.paused = asyncio.Event()
+        self.release = asyncio.Event()
         mock.get(f"{base_url}/rest/api/2/project").mock(side_effect=self._projects)
         mock.get(url__regex=rf"{base_url}/rest/api/2/project/[^/]+$").mock(side_effect=self._project)
         mock.post(f"{base_url}/rest/api/2/issue").mock(side_effect=self._create_issue)
@@ -85,11 +93,17 @@ class FakeJira:
             return httpx.Response(404, json={"errorMessages": [f"No project could be found with key '{key}'."]})
         return httpx.Response(200, json={"key": key, "issueTypes": [{"name": n} for n in self.issue_types]})
 
+    async def _maybe_pause(self) -> None:
+        if self.pause_before is not None and self._writes + 1 == self.pause_before:
+            self.paused.set()
+            await self.release.wait()
+
     def _write_outcome(self) -> Any:
         self._writes += 1
         return self.fail_on.pop(self._writes, None)
 
-    def _create_issue(self, request: httpx.Request) -> httpx.Response:
+    async def _create_issue(self, request: httpx.Request) -> httpx.Response:
+        await self._maybe_pause()
         body = json.loads(request.content)
         self.create_calls.append(("/rest/api/2/issue", body))
         outcome = self._write_outcome()
@@ -101,7 +115,8 @@ class FakeJira:
             raise httpx.ReadError("connection dropped after Jira created the issue")
         return httpx.Response(201, json={"id": "1", "key": key, "self": f"{self.base}/rest/api/2/issue/{key}"})
 
-    def _create_link(self, request: httpx.Request) -> httpx.Response:
+    async def _create_link(self, request: httpx.Request) -> httpx.Response:
+        await self._maybe_pause()
         body = json.loads(request.content)
         self.create_calls.append(("/rest/api/2/issueLink", body))
         outcome = self._write_outcome()

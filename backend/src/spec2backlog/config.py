@@ -85,6 +85,16 @@ class Settings(BaseSettings):
     # --- Storage -------------------------------------------------------------
     database_path: Path = Path("data/spec2backlog.db")
 
+    # --- UI -------------------------------------------------------------------
+    frontend_dist_dir: Path | None = None
+
+    @field_validator("frontend_dist_dir")
+    @classmethod
+    def _built_ui(cls, value: Path | None) -> Path | None:
+        if value is not None and not (value / "index.html").is_file():
+            raise ValueError(f"{value} has no index.html; build the UI with `npm run build` in frontend/")
+        return value
+
     @field_validator("vllm_base_url", "vllm_model")
     @classmethod
     def _required_for_vllm(cls, value: str | None, info: ValidationInfo) -> str | None:

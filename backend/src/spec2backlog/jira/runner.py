@@ -8,11 +8,18 @@ Item states:
 - ``created``: done, with the Jira key recorded
 - ``failed``: Jira rejected the request; resume retries it
 - ``skipped``: unresolvable dependency, never sent
+
+Start and resume either block until the run ends, or, with ``background``,
+return at once while a task executes the run; progress is then read with
+``get``. Either way one lock per run serializes execution. In the background
+case the request takes the lock and the task releases it, so a second request
+arriving before the task starts is still rejected as busy.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from collections.abc import Callable
 
@@ -24,6 +31,8 @@ from spec2backlog.jira.errors import JiraError, JiraNotConfiguredError, JiraRequ
 from spec2backlog.jira.plan import Plan, Step, build_plan, substitute
 from spec2backlog.schema import Backlog
 from spec2backlog.storage.runs import ItemRecord, RunRecord, RunStore
+
+log = logging.getLogger(__name__)
 
 _TYPE_SETTINGS = {
     "Epic": "JIRA_ISSUE_TYPE_EPIC",
@@ -62,6 +71,7 @@ class RunView(BaseModel):
     error: str | None
     created_at: str
     updated_at: str
+    draft_id: str | None
     counts: dict[str, int]
     items: list[ItemView]
 
@@ -77,6 +87,7 @@ class JiraRunService:
         self.store = store
         self._client_factory = client_factory or (lambda: JiraClient(settings))
         self._locks: dict[str, asyncio.Lock] = {}
+        self._tasks: set[asyncio.Task[None]] = set()
 
     # --- Public API --------------------------------------------------------
 
@@ -90,7 +101,7 @@ class JiraRunService:
     def get(self, run_id: str) -> RunView:
         return self._view(self._load(run_id))
 
-    async def start(self, backlog: Backlog) -> RunView:
+    async def start(self, backlog: Backlog, *, draft_id: str | None = None, background: bool = False) -> RunView:
         missing = self.settings.jira_missing_settings()
         if missing:
             raise JiraNotConfiguredError(missing)
@@ -108,12 +119,18 @@ class JiraRunService:
             flavor=plan.flavor,
             backlog_json=backlog.model_dump_json(),
             items=items,
+            draft_id=draft_id,
         )
-        return await self._execute(run_id)
+        return await self._launch(run_id, background)
 
-    async def resume(self, run_id: str) -> RunView:
+    async def resume(self, run_id: str, *, background: bool = False) -> RunView:
         self._load(run_id)
-        return await self._execute(run_id)
+        return await self._launch(run_id, background)
+
+    async def wait_idle(self) -> None:
+        """Wait for every background run to finish (tests and shutdown)."""
+        while self._tasks:
+            await asyncio.gather(*list(self._tasks), return_exceptions=True)
 
     # --- Execution ---------------------------------------------------------
 
@@ -123,33 +140,52 @@ class JiraRunService:
             raise RunNotFoundError(run_id)
         return run
 
-    async def _execute(self, run_id: str) -> RunView:
+    async def _launch(self, run_id: str, background: bool) -> RunView:
         lock = self._locks.setdefault(run_id, asyncio.Lock())
         if lock.locked():
             raise RunBusyError(f"Run {run_id} is already executing")
-        async with lock:
-            run = self._load(run_id)
-            if all(i.state in ("created", "skipped") for i in run.items):
-                if run.status != "completed":
-                    self.store.set_status(run_id, "completed")
-                return self.get(run_id)
-
-            plan = build_plan(Backlog.model_validate_json(run.backlog_json), self.settings)
-            steps = {s.ordinal: s for s in plan.steps}
-            self.store.set_status(run_id, "running")
+        await lock.acquire()  # free, so this completes without yielding: no race with another request
+        if not background:
             try:
-                async with self._client_factory() as client:
-                    problem = await self._preflight(client, plan)
-                    if problem:
-                        self.store.set_status(run_id, "failed_preflight", problem)
-                        return self.get(run_id)
-                    await self._run_items(client, run, steps)
-            except JiraError as exc:
-                self.store.set_status(run_id, "partial", str(exc))
-            except BaseException:
-                self.store.set_status(run_id, "partial", "Interrupted unexpectedly; resume to continue.")
-                raise
+                return await self._execute_locked(run_id)
+            finally:
+                lock.release()
+        task = asyncio.create_task(self._execute_in_background(run_id, lock), name=f"jira-run-{run_id}")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return self.get(run_id)
+
+    async def _execute_in_background(self, run_id: str, lock: asyncio.Lock) -> None:
+        try:
+            await self._execute_locked(run_id)
+        except Exception:  # the run record already says partial; nobody awaits this task
+            log.exception("Background Jira run %s stopped unexpectedly", run_id)
+        finally:
+            lock.release()
+
+    async def _execute_locked(self, run_id: str) -> RunView:
+        run = self._load(run_id)
+        if all(i.state in ("created", "skipped") for i in run.items):
+            if run.status != "completed":
+                self.store.set_status(run_id, "completed")
             return self.get(run_id)
+
+        plan = build_plan(Backlog.model_validate_json(run.backlog_json), self.settings)
+        steps = {s.ordinal: s for s in plan.steps}
+        self.store.set_status(run_id, "running")
+        try:
+            async with self._client_factory() as client:
+                problem = await self._preflight(client, plan)
+                if problem:
+                    self.store.set_status(run_id, "failed_preflight", problem)
+                    return self.get(run_id)
+                await self._run_items(client, run, steps)
+        except JiraError as exc:
+            self.store.set_status(run_id, "partial", str(exc))
+        except BaseException:
+            self.store.set_status(run_id, "partial", "Interrupted unexpectedly; resume to continue.")
+            raise
+        return self.get(run_id)
 
     async def _preflight(self, client: JiraClient, plan: Plan) -> str | None:
         try:
@@ -239,5 +275,6 @@ class JiraRunService:
             )
         return RunView(
             id=run.id, label=run.label, project_key=run.project_key, flavor=run.flavor, status=run.status,
-            error=run.error, created_at=run.created_at, updated_at=run.updated_at, counts=counts, items=items,
+            error=run.error, created_at=run.created_at, updated_at=run.updated_at, draft_id=run.draft_id,
+            counts=counts, items=items,
         )

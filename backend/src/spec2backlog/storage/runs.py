@@ -8,39 +8,16 @@ right after, which keeps at most one item per run in an unknown state.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from spec2backlog.storage.db import connect, init_db, now
+
 ItemState = Literal["planned", "in_progress", "created", "failed", "skipped"]
 RunStatus = Literal["pending", "running", "completed", "partial", "failed_preflight"]
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS runs (
-    id TEXT PRIMARY KEY,
-    label TEXT NOT NULL UNIQUE,
-    project_key TEXT NOT NULL,
-    flavor TEXT NOT NULL,
-    backlog_json TEXT NOT NULL,
-    status TEXT NOT NULL,
-    error TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS run_items (
-    run_id TEXT NOT NULL REFERENCES runs(id),
-    ordinal INTEGER NOT NULL,
-    local_id TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    state TEXT NOT NULL,
-    jira_key TEXT,
-    error TEXT,
-    PRIMARY KEY (run_id, ordinal)
-);
-"""
 
 
 @dataclass
@@ -64,30 +41,16 @@ class RunRecord:
     error: str | None
     created_at: str
     updated_at: str
+    draft_id: str | None = None
     items: list[ItemRecord] = field(default_factory=list)
-
-
-def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 class RunStore:
     def __init__(self, path: Path) -> None:
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as conn:
-            conn.executescript(SCHEMA)
+        self.path = init_db(path)
 
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.path)
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("PRAGMA journal_mode=WAL")
-            with conn:  # commit on success, roll back on error
-                yield conn
-        finally:
-            conn.close()
+    def _connect(self) -> AbstractContextManager[sqlite3.Connection]:
+        return connect(self.path)
 
     def create_run(
         self,
@@ -98,12 +61,14 @@ class RunStore:
         flavor: str,
         backlog_json: str,
         items: Sequence[ItemRecord],
+        draft_id: str | None = None,
     ) -> None:
-        now = _now()
+        stamp = now()
         with self._connect() as conn:
             conn.execute(
-                "INSERT INTO runs VALUES (?, ?, ?, ?, ?, 'pending', NULL, ?, ?)",
-                (run_id, label, project_key, flavor, backlog_json, now, now),
+                "INSERT INTO runs (id, label, project_key, flavor, backlog_json, status, error, "
+                "created_at, updated_at, draft_id) VALUES (?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?)",
+                (run_id, label, project_key, flavor, backlog_json, stamp, stamp, draft_id),
             )
             conn.executemany(
                 "INSERT INTO run_items VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -130,7 +95,7 @@ class RunStore:
     def set_status(self, run_id: str, status: RunStatus, error: str | None = None) -> None:
         with self._connect() as conn:
             conn.execute(
-                "UPDATE runs SET status = ?, error = ?, updated_at = ? WHERE id = ?", (status, error, _now(), run_id)
+                "UPDATE runs SET status = ?, error = ?, updated_at = ? WHERE id = ?", (status, error, now(), run_id)
             )
 
     def mark_item(
@@ -142,7 +107,7 @@ class RunStore:
                 "WHERE run_id = ? AND ordinal = ?",
                 (state, jira_key, error, run_id, ordinal),
             )
-            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_now(), run_id))
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now(), run_id))
 
     def reset_running(self) -> int:
         """At startup: runs left 'running' by a dead process become resumable 'partial'."""
@@ -150,6 +115,6 @@ class RunStore:
             cursor = conn.execute(
                 "UPDATE runs SET status = 'partial', error = 'Interrupted (service restarted); resume to continue.', "
                 "updated_at = ? WHERE status = 'running'",
-                (_now(),),
+                (now(),),
             )
             return cursor.rowcount

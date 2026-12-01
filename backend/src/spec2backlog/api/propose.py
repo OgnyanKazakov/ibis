@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from spec2backlog.llm import LLMValidationError, ModelUnavailableError
+from spec2backlog.llm.fake import FakeScriptExhausted
 from spec2backlog.proposal.budget import ContextBudgetError
 from spec2backlog.proposal.service import EpicsProposal, ProposalInputError, ProposalService, TicketsProposal
 from spec2backlog.proposal.templates import TemplateError
@@ -81,6 +82,18 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ModelUnavailableError)
     async def _unavailable(_: Request, exc: ModelUnavailableError) -> JSONResponse:
         return JSONResponse(status_code=502, content={"error": "model_unavailable", "message": str(exc)})
+
+    @app.exception_handler(FakeScriptExhausted)
+    async def _fake_exhausted(_: Request, exc: FakeScriptExhausted) -> JSONResponse:
+        # LLM_PROVIDER=fake in a running service: there is no model to answer.
+        return JSONResponse(
+            status_code=502,
+            content={
+                "error": "model_unavailable",
+                "message": "No model is configured: LLM_PROVIDER=fake has no scripted answers. "
+                "Set LLM_PROVIDER=vllm with VLLM_BASE_URL and VLLM_MODEL for real proposals.",
+            },
+        )
 
     @app.exception_handler(TemplateError)
     async def _template(_: Request, exc: TemplateError) -> JSONResponse:

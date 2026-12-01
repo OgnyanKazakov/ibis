@@ -1,0 +1,42 @@
+schema: spec-driven
+
+context: |
+  Product: Spec-to-Backlog. A tech lead/architect (TL) pastes a PM-written PRD, reviews an LLM-proposed Jira backlog (Epic -> Ticket -> Sub-task), edits it, and creates it in Jira. Sources of truth: PROJECT_GOAL.md, refined by INTERVIEW_DECISIONS.md (the decisions file wins on conflict).
+  Core principle: the model plans, code executes. The LLM only returns schema-validated JSON via vLLM structured outputs (response_format json_schema). It never calls Jira and there are no tool-calling loops. Jira writes are deterministic backend code that runs only after TL approval.
+  The LLM is a local vLLM server (OpenAI-compatible /v1) on a separate machine, serving Qwen 3.8 27B with 32k context. Spec text must not leave the network; only approved tickets go to Jira. Base URL and model are swappable via env.
+  Jira: both Cloud (parent field, email + API token) and Data Center (Epic Link custom field, PAT), both via REST v2 (same wiki-markup bodies), must be supported behind one interface. Writes use a single service account. Create-only; no edits to existing issues.
+  Stack: Python 3.12, FastAPI, Pydantic v2, openai client, httpx; React + Vite + TypeScript; SQLite; pytest + respx; Docker Compose. Ask before adding other dependencies.
+  Tests never call real Jira or real vLLM. Use the fake LLM client and mocked HTTP. No sample PRDs or sandbox Jira exist yet, so use synthetic fixtures.
+  Secrets live only in .env (git-ignored), with a .env.example provided. No app auth: a few TLs/architects reach it over VPN; PMs do not use the tool. A Settings area (open to all, changes attributed by a free-text name) lets architects edit breakdown rules, prompts and the Jira mapping. These are versioned in SQLite with rollback, and each run records the versions it used; .env values only seed the first version.
+  Breakdown rules (epic/story sizing, Task vs Spike) are editable config injected into the prompts, not hard-coded. Prompts are versioned files in prompts/.
+
+# Project context (optional)
+# Add only constraints that should guide OpenSpec artifacts and workflows.
+# Include constraints an agent cannot infer by reading the code.
+# Keep general project documentation and discoverable codebase facts out.
+# Example:
+#   context: |
+#     Designs and tasks must cover Windows, macOS, and Linux
+#     Write all artifacts in Spanish
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always state what is out of scope
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing
