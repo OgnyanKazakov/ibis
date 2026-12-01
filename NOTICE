@@ -1,0 +1,18 @@
+Spec-to-Backlog
+
+This project includes material adapted from:
+
+  atlassian-mcp-server — skills/spec-to-backlog
+  https://github.com/atlassian/atlassian-mcp-server (commit e7b96a35085bcfcf1f7e62368b2069caee492fa4)
+  Copyright Atlassian
+  Licensed under the Apache License, Version 2.0
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Adapted files: prompts/epics.md, prompts/tickets.md
+
+Changes made: the workflow was rewritten as two system prompts for structured
+JSON output. The prompts take pasted specification text instead of a Confluence
+page, never call Jira, work on epics and then on one epic's tickets at a time,
+add sub-tasks and open questions, and apply this team's breakdown rules. The
+breakdown principles, issue type guidance, summary formula and acceptance-
+criteria guidance are derived from the original skill and its ticket-writing guide.

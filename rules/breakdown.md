@@ -1,0 +1,8 @@
+- **Epic:** a deliverable, user-facing outcome that fits in about 1–3 sprints.
+- **Story:** a vertical slice one developer can complete in at most one sprint, **at most 8 story points**. Split anything bigger.
+- **Task:** separate enabling or technical work (infrastructure, configuration, migrations, tooling) into Tasks, not Stories.
+- **Spike:** use a Spike for unknowns that must be investigated before the work can be estimated. It is time-boxed and ends with a decision or recommendation.
+- **Sub-tasks:** concrete implementation steps of their parent ticket, small enough for a day or less. Not every ticket needs them.
+- **Acceptance criteria:** every ticket has testable acceptance criteria, Given/When/Then preferred.
+- **Epic size:** aim for 3–12 tickets per epic. More than 12 usually means the epic should be split.
+- **No invention:** never invent requirements. Put gaps and ambiguities in the open questions.

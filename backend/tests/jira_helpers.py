@@ -1,0 +1,139 @@
+"""Shared Jira test settings and a stateful respx-backed fake Jira."""
+
+from __future__ import annotations
+
+import itertools
+import json
+from typing import Any
+
+import httpx
+import respx
+
+from spec2backlog.config import Settings, load_settings
+
+CLOUD_URL = "https://acme.atlassian.net"
+DC_URL = "https://jira.acme.internal"
+TOKEN = "cloud-SECRET-token"
+PAT = "dc-SECRET-pat"
+
+
+def cloud_settings(**overrides: Any) -> Settings:
+    base = dict(
+        llm_provider="fake",
+        jira_flavor="cloud",
+        jira_base_url=CLOUD_URL,
+        jira_email="bot@acme.test",
+        jira_api_token=TOKEN,
+    )
+    return load_settings(**{**base, **overrides})
+
+
+def dc_settings(**overrides: Any) -> Settings:
+    base = dict(
+        llm_provider="fake",
+        jira_flavor="datacenter",
+        jira_base_url=DC_URL,
+        jira_pat=PAT,
+        jira_epic_link_field="customfield_10014",
+        jira_epic_name_field="customfield_10011",
+    )
+    return load_settings(**{**base, **overrides})
+
+
+class FakeJira:
+    """A tiny in-memory Jira behind respx: projects, issue create, links, label search.
+
+    ``fail_on`` maps the n-th create call (1-based, issues and links counted
+    together) to a behaviour: an int status code, or "lost" (Jira creates the
+    issue but the client sees a connection error).
+    """
+
+    def __init__(
+        self,
+        mock: respx.MockRouter,
+        base_url: str,
+        *,
+        project: str = "EXP",
+        issue_types: tuple[str, ...] = ("Epic", "Story", "Task", "Spike", "Bug", "Sub-task"),
+        search_path: str = "/rest/api/2/search/jql",
+        fail_on: dict[int, Any] | None = None,
+    ) -> None:
+        self.base = base_url
+        self.project = project
+        self.issue_types = issue_types
+        self.fail_on = dict(fail_on or {})
+        self.issues: dict[str, dict[str, Any]] = {}
+        self.links: list[dict[str, Any]] = []
+        self.create_calls: list[tuple[str, dict[str, Any]]] = []  # (path, body) of every write attempt
+        self._counter = itertools.count(1)
+        self._writes = 0
+        mock.get(f"{base_url}/rest/api/2/project").mock(side_effect=self._projects)
+        mock.get(url__regex=rf"{base_url}/rest/api/2/project/[^/]+$").mock(side_effect=self._project)
+        mock.post(f"{base_url}/rest/api/2/issue").mock(side_effect=self._create_issue)
+        mock.post(f"{base_url}/rest/api/2/issueLink").mock(side_effect=self._create_link)
+        mock.get(f"{base_url}{search_path}").mock(side_effect=self._search)
+        mock.get(url__regex=rf"{base_url}/rest/api/2/issue/[^/]+$").mock(side_effect=self._issue)
+
+    # --- handlers ---------------------------------------------------------
+
+    def _projects(self, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=[{"key": self.project, "name": "Expenses"}])
+
+    def _project(self, request: httpx.Request) -> httpx.Response:
+        key = request.url.path.rsplit("/", 1)[-1]
+        if key != self.project:
+            return httpx.Response(404, json={"errorMessages": [f"No project could be found with key '{key}'."]})
+        return httpx.Response(200, json={"key": key, "issueTypes": [{"name": n} for n in self.issue_types]})
+
+    def _write_outcome(self) -> Any:
+        self._writes += 1
+        return self.fail_on.pop(self._writes, None)
+
+    def _create_issue(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.create_calls.append(("/rest/api/2/issue", body))
+        outcome = self._write_outcome()
+        if isinstance(outcome, int):
+            return httpx.Response(outcome, json={"errors": {"summary": "Simulated failure"}})
+        key = f"{self.project}-{next(self._counter)}"
+        self.issues[key] = body["fields"]
+        if outcome == "lost":
+            raise httpx.ReadError("connection dropped after Jira created the issue")
+        return httpx.Response(201, json={"id": "1", "key": key, "self": f"{self.base}/rest/api/2/issue/{key}"})
+
+    def _create_link(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.create_calls.append(("/rest/api/2/issueLink", body))
+        outcome = self._write_outcome()
+        if isinstance(outcome, int):
+            return httpx.Response(outcome, json={"errorMessages": ["Simulated link failure"]})
+        self.links.append(body)
+        if outcome == "lost":
+            raise httpx.ReadError("connection dropped after Jira created the link")
+        return httpx.Response(201)
+
+    def _search(self, request: httpx.Request) -> httpx.Response:
+        jql = request.url.params["jql"]
+        label = jql.split('labels = "', 1)[1].rstrip('"')
+        found = [
+            {"key": k, "fields": {"summary": f["summary"]}} for k, f in self.issues.items() if label in f.get("labels", [])
+        ]
+        return httpx.Response(200, json={"issues": found})
+
+    def _issue(self, request: httpx.Request) -> httpx.Response:
+        key = request.url.path.rsplit("/", 1)[-1]
+        links = []
+        for link in self.links:
+            if link["outwardIssue"]["key"] == key:
+                links.append({"type": link["type"], "inwardIssue": link["inwardIssue"]})
+            elif link["inwardIssue"]["key"] == key:
+                links.append({"type": link["type"], "outwardIssue": link["outwardIssue"]})
+        return httpx.Response(200, json={"key": key, "fields": {"issuelinks": links}})
+
+    # --- helpers ----------------------------------------------------------
+
+    def issues_by_summary(self) -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {}
+        for key, fields in self.issues.items():
+            out.setdefault(fields["summary"], []).append(key)
+        return out

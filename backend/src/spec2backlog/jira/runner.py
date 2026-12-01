@@ -1,0 +1,243 @@
+"""Executes create plans against Jira: preflight, sequential creation, stop on
+first failure, and duplicate-free resume.
+
+Item states:
+- ``planned``: not attempted yet
+- ``in_progress``: request sent and outcome unknown (e.g. lost response);
+  resume reconciles it via the run label before creating anything
+- ``created``: done, with the Jira key recorded
+- ``failed``: Jira rejected the request; resume retries it
+- ``skipped``: unresolvable dependency, never sent
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections.abc import Callable
+
+from pydantic import BaseModel
+
+from spec2backlog.config import Settings
+from spec2backlog.jira.client import JiraClient, Project
+from spec2backlog.jira.errors import JiraError, JiraNotConfiguredError, JiraRequestError, JiraUnavailableError
+from spec2backlog.jira.plan import Plan, Step, build_plan, substitute
+from spec2backlog.schema import Backlog
+from spec2backlog.storage.runs import ItemRecord, RunRecord, RunStore
+
+_TYPE_SETTINGS = {
+    "Epic": "JIRA_ISSUE_TYPE_EPIC",
+    "Story": "JIRA_ISSUE_TYPE_STORY",
+    "Task": "JIRA_ISSUE_TYPE_TASK",
+    "Spike": "JIRA_ISSUE_TYPE_SPIKE",
+    "Bug": "JIRA_ISSUE_TYPE_BUG",
+    "Sub-task": "JIRA_ISSUE_TYPE_SUBTASK",
+}
+
+
+class RunNotFoundError(LookupError):
+    pass
+
+
+class RunBusyError(RuntimeError):
+    pass
+
+
+class ItemView(BaseModel):
+    ordinal: int
+    local_id: str
+    kind: str
+    state: str
+    key: str | None
+    url: str | None
+    error: str | None
+
+
+class RunView(BaseModel):
+    id: str
+    label: str
+    project_key: str
+    flavor: str
+    status: str
+    error: str | None
+    created_at: str
+    updated_at: str
+    counts: dict[str, int]
+    items: list[ItemView]
+
+
+class JiraRunService:
+    def __init__(
+        self,
+        settings: Settings,
+        store: RunStore,
+        client_factory: Callable[[], JiraClient] | None = None,
+    ) -> None:
+        self.settings = settings
+        self.store = store
+        self._client_factory = client_factory or (lambda: JiraClient(settings))
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    # --- Public API --------------------------------------------------------
+
+    def plan(self, backlog: Backlog) -> Plan:
+        return build_plan(backlog, self.settings)
+
+    async def list_projects(self) -> list[Project]:
+        async with self._client_factory() as client:
+            return await client.list_projects()
+
+    def get(self, run_id: str) -> RunView:
+        return self._view(self._load(run_id))
+
+    async def start(self, backlog: Backlog) -> RunView:
+        missing = self.settings.jira_missing_settings()
+        if missing:
+            raise JiraNotConfiguredError(missing)
+        plan = build_plan(backlog, self.settings)
+        run_id = uuid.uuid4().hex
+        n = len(plan.steps)
+        items = [ItemRecord(s.ordinal, s.local_id, s.kind, "planned") for s in plan.steps] + [
+            ItemRecord(n + i, f"{s.local_id}>{s.depends_on}", "link", "skipped", error=s.reason)
+            for i, s in enumerate(plan.skipped_links, 1)
+        ]
+        self.store.create_run(
+            run_id=run_id,
+            label=f"s2b-{uuid.uuid4().hex[:8]}",
+            project_key=backlog.project_key,
+            flavor=plan.flavor,
+            backlog_json=backlog.model_dump_json(),
+            items=items,
+        )
+        return await self._execute(run_id)
+
+    async def resume(self, run_id: str) -> RunView:
+        self._load(run_id)
+        return await self._execute(run_id)
+
+    # --- Execution ---------------------------------------------------------
+
+    def _load(self, run_id: str) -> RunRecord:
+        run = self.store.get_run(run_id)
+        if run is None:
+            raise RunNotFoundError(run_id)
+        return run
+
+    async def _execute(self, run_id: str) -> RunView:
+        lock = self._locks.setdefault(run_id, asyncio.Lock())
+        if lock.locked():
+            raise RunBusyError(f"Run {run_id} is already executing")
+        async with lock:
+            run = self._load(run_id)
+            if all(i.state in ("created", "skipped") for i in run.items):
+                if run.status != "completed":
+                    self.store.set_status(run_id, "completed")
+                return self.get(run_id)
+
+            plan = build_plan(Backlog.model_validate_json(run.backlog_json), self.settings)
+            steps = {s.ordinal: s for s in plan.steps}
+            self.store.set_status(run_id, "running")
+            try:
+                async with self._client_factory() as client:
+                    problem = await self._preflight(client, plan)
+                    if problem:
+                        self.store.set_status(run_id, "failed_preflight", problem)
+                        return self.get(run_id)
+                    await self._run_items(client, run, steps)
+            except JiraError as exc:
+                self.store.set_status(run_id, "partial", str(exc))
+            except BaseException:
+                self.store.set_status(run_id, "partial", "Interrupted unexpectedly; resume to continue.")
+                raise
+            return self.get(run_id)
+
+    async def _preflight(self, client: JiraClient, plan: Plan) -> str | None:
+        try:
+            available = await client.project_issue_types(plan.project_key)
+        except JiraRequestError as exc:
+            if exc.status == 404:
+                return f"Project {plan.project_key} does not exist or is not visible to the Jira service account."
+            raise
+        problems = []
+        for name in plan.issue_types:
+            if name not in available:
+                settings = [env for kind, env in _TYPE_SETTINGS.items() if self.settings.jira_issue_types[kind] == name]
+                problems.append(
+                    f'Project {plan.project_key} has no issue type "{name}" '
+                    f"(set {' / '.join(settings)}; available: {', '.join(available)})"
+                )
+        return "; ".join(problems) or None
+
+    async def _run_items(self, client: JiraClient, run: RunRecord, steps: dict[int, Step]) -> None:
+        keys = {i.local_id: i.jira_key for i in run.items if i.state == "created" and i.jira_key}
+        recorded = set(keys.values())
+        for item in run.items:
+            if item.state in ("created", "skipped"):
+                continue
+            step = steps[item.ordinal]
+
+            if item.state == "in_progress":  # outcome unknown: reconcile before any create
+                found, key = await self._reconcile(client, run, step, keys, recorded)
+                if found:
+                    self.store.mark_item(run.id, item.ordinal, "created", jira_key=key)
+                    if key:
+                        keys[step.local_id] = key
+                        recorded.add(key)
+                    continue
+
+            self.store.mark_item(run.id, item.ordinal, "in_progress")
+            body = substitute(step.body, keys, run.label)
+            try:
+                if step.kind == "link":
+                    await client.create_link(body)
+                    key = None
+                else:
+                    key = await client.create_issue(body)
+            except JiraUnavailableError as exc:
+                # The request may or may not have reached Jira: keep in_progress for reconciliation.
+                self.store.mark_item(run.id, item.ordinal, "in_progress", error=f"Outcome unknown: {exc}")
+                self.store.set_status(run.id, "partial", str(exc))
+                return
+            except JiraRequestError as exc:
+                self.store.mark_item(run.id, item.ordinal, "failed", error=str(exc))
+                self.store.set_status(run.id, "partial", str(exc))
+                return
+            self.store.mark_item(run.id, item.ordinal, "created", jira_key=key)
+            if key:
+                keys[step.local_id] = key
+                recorded.add(key)
+        self.store.set_status(run.id, "completed")
+
+    async def _reconcile(
+        self, client: JiraClient, run: RunRecord, step: Step, keys: dict[str, str], recorded: set[str]
+    ) -> tuple[bool, str | None]:
+        if step.kind == "link":
+            assert step.blocker and step.dependent
+            dependent, blocker = keys[step.dependent], keys[step.blocker]
+            links = await client.issue_links(dependent)
+            exists = any(lk.type_name == self.settings.jira_link_type and lk.other_key == blocker for lk in links)
+            return exists, None
+        for issue in await client.search_by_label(run.project_key, run.label):
+            if issue.key not in recorded and issue.summary == step.summary:
+                return True, issue.key
+        return False, None
+
+    # --- Views -------------------------------------------------------------
+
+    def _view(self, run: RunRecord) -> RunView:
+        base = (self.settings.jira_base_url or "").rstrip("/")
+        counts: dict[str, int] = {}
+        items = []
+        for i in run.items:
+            counts[i.state] = counts.get(i.state, 0) + 1
+            url = f"{base}/browse/{i.jira_key}" if i.jira_key and base else None
+            items.append(
+                ItemView(
+                    ordinal=i.ordinal, local_id=i.local_id, kind=i.kind, state=i.state,
+                    key=i.jira_key, url=url, error=i.error,
+                )
+            )
+        return RunView(
+            id=run.id, label=run.label, project_key=run.project_key, flavor=run.flavor, status=run.status,
+            error=run.error, created_at=run.created_at, updated_at=run.updated_at, counts=counts, items=items,
+        )

@@ -1,0 +1,125 @@
+{
+  "project_key": "EXP",
+  "epics": [
+    {
+      "local_id": "E1",
+      "summary": "Capture receipts in the mobile app",
+      "goal": "Employees attach a receipt photo to an expense from their phone.",
+      "in_scope": ["Camera capture", "Gallery pick (JPEG/PNG/HEIC, max 10 MB)", "Offline queue"],
+      "out_of_scope": ["Mileage claims"],
+      "acceptance_criteria": ["An employee can submit an expense with a receipt photo on iOS 16+ and Android 12+"],
+      "tickets": [
+        {
+          "local_id": "E1-T1",
+          "type": "Story",
+          "summary": "Capture a receipt photo with the camera",
+          "description": "Add a camera capture flow to the new-expense screen and attach the image to the draft expense.",
+          "acceptance_criteria": [
+            "Given a new expense, when the employee taps 'Add receipt' and takes a photo, then the photo is attached to the draft"
+          ],
+          "estimate_points": 5,
+          "labels": ["mobile"],
+          "depends_on": ["E3-T1"],
+          "subtasks": [
+            {
+              "local_id": "E1-T1-S1",
+              "summary": "Add camera permission handling",
+              "description": "Request camera permission and show a fallback message when it is denied."
+            },
+            {
+              "local_id": "E1-T1-S2",
+              "summary": "Build capture screen",
+              "description": "Camera preview, shutter and retake controls."
+            }
+          ]
+        },
+        {
+          "local_id": "E1-T2",
+          "type": "Story",
+          "summary": "Queue expense submissions while offline",
+          "description": "Persist submitted expenses locally and upload them when connectivity returns.",
+          "acceptance_criteria": [
+            "Given no connectivity, when the employee submits, then the expense is queued and uploaded automatically once online"
+          ],
+          "estimate_points": 8,
+          "labels": ["mobile", "offline"],
+          "depends_on": ["E1-T1"],
+          "subtasks": []
+        }
+      ]
+    },
+    {
+      "local_id": "E2",
+      "summary": "Pre-fill expense fields from the receipt",
+      "goal": "Amount, currency, date and merchant are extracted so employees only confirm them.",
+      "in_scope": ["Field extraction", "Manual correction before submit"],
+      "out_of_scope": ["Multi-page receipts (open question)"],
+      "acceptance_criteria": ["Extraction returns within 5 seconds for 95% of receipts"],
+      "tickets": [
+        {
+          "local_id": "E2-T1",
+          "type": "Spike",
+          "summary": "Evaluate OCR providers for receipt extraction",
+          "description": "Compare candidate OCR providers on accuracy, latency and data residency using 50 sample receipts.",
+          "acceptance_criteria": ["A written recommendation with accuracy and p95 latency per provider"],
+          "estimate_points": 3,
+          "labels": ["ocr"],
+          "depends_on": [],
+          "subtasks": []
+        },
+        {
+          "local_id": "E2-T2",
+          "type": "Story",
+          "summary": "Show extracted fields for confirmation",
+          "description": "After capture, pre-fill amount, currency, date and merchant and let the employee edit them.",
+          "acceptance_criteria": [
+            "Given an attached receipt, when extraction completes, then the four fields are pre-filled and editable"
+          ],
+          "estimate_points": null,
+          "labels": [],
+          "depends_on": ["E2-T1", "E1-T1"],
+          "subtasks": []
+        }
+      ]
+    },
+    {
+      "local_id": "E3",
+      "summary": "Store receipts securely and expose them to approvers",
+      "goal": "Receipts are retained for 7 years and visible only to authorized people.",
+      "in_scope": ["Storage and retention", "Access control", "Approver thumbnail", "CSV export link"],
+      "out_of_scope": ["Corporate card reconciliation"],
+      "acceptance_criteria": ["Only the submitter, their approver and finance admins can open a receipt"],
+      "tickets": [
+        {
+          "local_id": "E3-T1",
+          "type": "Task",
+          "summary": "Create receipt storage with 7-year retention",
+          "description": "Provision object storage for receipt images with a 7-year retention policy and access checks.",
+          "acceptance_criteria": ["Uploaded images are stored with a 7-year retention policy"],
+          "estimate_points": 3,
+          "labels": ["backend"],
+          "depends_on": [],
+          "subtasks": []
+        },
+        {
+          "local_id": "E3-T2",
+          "type": "Story",
+          "summary": "Show receipt thumbnails in the approval list",
+          "description": "Approvers see a thumbnail per expense and can open the full image.",
+          "acceptance_criteria": [
+            "Given an expense with a receipt, when the approver opens the approval list, then a thumbnail is shown and opens the full image"
+          ],
+          "estimate_points": 3,
+          "labels": ["web"],
+          "depends_on": ["E3-T1"],
+          "subtasks": []
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Which OCR provider should be used? (E2-T1 spike proposed)",
+    "Must multi-page receipts such as hotel folios be supported?",
+    "Should the CSV receipt link require login or be a time-limited signed URL?"
+  ]
+}
