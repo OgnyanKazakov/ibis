@@ -148,3 +148,10 @@ Invalid values SHALL fail startup naming the setting.
 #### Scenario: Seed folder in an image
 - **WHEN** the service starts on an empty database with `SEED_CONTENT_DIR=/app`, and `/app/rules/breakdown.md` exists
 - **THEN** the rules are seeded from `/app/rules/breakdown.md`
+
+### Requirement: Fake model script setting
+The service SHALL accept `LLM_FAKE_SCRIPT`, the path of a JSON file with `epics` and `tickets` answers. It is used only when `LLM_PROVIDER=fake`. A missing file or malformed JSON SHALL fail startup naming the setting.
+
+#### Scenario: Malformed script
+- **WHEN** the service starts with `LLM_PROVIDER=fake` and `LLM_FAKE_SCRIPT` pointing to a file that is not valid JSON
+- **THEN** startup fails with a message naming `LLM_FAKE_SCRIPT`

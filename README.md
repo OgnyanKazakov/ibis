@@ -72,6 +72,24 @@ npm run check     # TypeScript, strict
 npm test          # vitest + Testing Library
 ```
 
+**Browser end-to-end tests** (Playwright, headless Chromium). They drive the built UI served by the **real backend process**, with a scripted fake model (`LLM_FAKE_SCRIPT`) and a fake Jira HTTP server, both on localhost and both built from `backend/tests/fixtures`. Nothing external is contacted, and each run gets a fresh temporary database.
+
+```bash
+cd frontend
+npm run e2e:install   # once: downloads Chromium (~110 MB)
+npm run e2e           # builds the UI, starts backend/tests/e2e/serve_e2e.py, runs e2e/*.spec.ts
+```
+
+- **Coverage:**
+  - the full flow, including a reload and a failed Jira write that is resumed without duplicates
+  - Settings: provenance, diff, restore, and the Jira mapping in the dry-run
+  - review warnings
+  - error states
+- **Needs** the backend virtualenv (`backend/.venv`, see above).
+- **On failure,** traces and screenshots are written to `frontend/test-results/` (open one with `npx playwright show-trace <file>`), and an HTML report to `frontend/playwright-report/`. Both are git-ignored.
+- **Offline machines:** install the browser elsewhere and point `PLAYWRIGHT_BROWSERS_PATH` at it.
+- **Not part of `npm test`,** which stays fast and runs only the vitest suite.
+
 ## Proposing a backlog
 
 The model works in two passes, and the TL can edit between them:

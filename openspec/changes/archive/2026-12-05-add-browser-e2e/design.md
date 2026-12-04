@@ -69,7 +69,7 @@ The suite uses the Cloud flavor, which is enough for the UI. Both flavors are al
 
 That `/_e2e/jira` route is mounted **only by the launcher**, not by `create_app`.
 
-- **Isolation:** the launcher starts uvicorn with `env_file` disabled, so a developer's `backend/.env` cannot leak in. The launcher sets every value it needs explicitly.
+- **Isolation:** the launcher changes into its temporary folder, where there is no `.env`, and removes every inherited Spec-to-Backlog variable from its environment. A developer's `backend/.env` cannot leak in, and the launcher sets every value it needs explicitly. It stops the fake Jira and deletes the folder on SIGTERM or SIGINT; uvicorn re-raises those signals after a graceful shutdown. Playwright's `webServer.gracefulShutdown` sends SIGTERM.
 - **Playwright's `webServer`:** runs `npm run build` and then the launcher, waits for `/api/health`, and stops it afterwards.
 - **One server per run:** `workers: 1`. Specs that need a fresh state reset the fake Jira through `/_control/reset` and create their own drafts, so they don't depend on each other's data.
 

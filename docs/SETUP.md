@@ -217,6 +217,14 @@ cd backend && .venv/bin/pytest          # network is blocked in tests
 cd frontend && npm run check && npm test
 ```
 
+**5. Browser end-to-end tests** (optional, Playwright). They need the backend virtualenv from step 1.
+```bash
+cd frontend
+npm run e2e:install                     # once: downloads Chromium
+npm run e2e                             # builds the UI and runs e2e/*.spec.ts against the real backend
+```
+The suite starts its own backend on port 4173, with a scripted fake model and a fake Jira on localhost, and never reads `backend/.env`. Your development servers can keep running. Failure traces are written to `frontend/test-results/`.
+
 ---
 
 ## 5. First start: set up Settings

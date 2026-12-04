@@ -88,6 +88,26 @@ class Settings(BaseSettings):
     # --- UI -------------------------------------------------------------------
     frontend_dist_dir: Path | None = None
 
+    # --- Fake model script (LLM_PROVIDER=fake only; e2e tests) --------------------
+    llm_fake_script: Path | None = None
+
+    @field_validator("llm_fake_script")
+    @classmethod
+    def _fake_script(cls, value: Path | None) -> Path | None:
+        if value is None:
+            return value
+        import json
+
+        try:
+            data = json.loads(value.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raise ValueError(f"{value} does not exist") from None
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"{value} is not valid JSON ({exc})") from None
+        if not (isinstance(data, dict) and isinstance(data.get("epics"), list) and isinstance(data.get("tickets"), dict)):
+            raise ValueError('must be a JSON object with an "epics" list and a "tickets" object keyed by epic ID')
+        return value
+
     # --- Seeding and logging ----------------------------------------------------
     seed_content_dir: Path | None = None  # holds prompts/ and rules/; None = the source checkout
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"

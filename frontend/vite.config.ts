@@ -12,6 +12,7 @@ export default defineConfig({
   build: { outDir: "dist", sourcemap: true },
   test: {
     environment: "jsdom",
+    include: ["src/**/*.test.{ts,tsx}"], // Playwright specs live in e2e/ and run with `npm run e2e`
     setupFiles: ["src/test/setup.ts"],
     restoreMocks: true,
   },
