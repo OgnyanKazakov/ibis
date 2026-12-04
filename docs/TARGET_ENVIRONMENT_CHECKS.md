@@ -697,6 +697,10 @@ Fill one row per check. Keep the notes short but exact: values set, errors seen,
 | U6 | NOT RUN | | | | |
 | D1 | NOT RUN | | | | image built on: ; health: |
 
+## After these checks: milestone 6
+
+Once sections P, V and J pass (J2, J3 and J6 especially), the evaluation in [`M6_EVAL_HANDOFF.md`](M6_EVAL_HANDOFF.md) can be built and run on this machine.
+
 ## Reporting back
 
 When the run is finished, report back with:

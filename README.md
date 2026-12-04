@@ -275,6 +275,10 @@ The Jira mapping values above, and the files in `prompts/` and `rules/`, only pr
 
 This development machine cannot reach the vLLM server or Jira, so the tests use fakes and mocked HTTP. Everything that needs the real systems (model name and structured output, Jira field IDs and link direction, a real create and resume, and the browser checks with screenshots) is written up step by step in [`docs/TARGET_ENVIRONMENT_CHECKS.md`](docs/TARGET_ENVIRONMENT_CHECKS.md), with a results table to fill in.
 
+### Milestone 6: evaluation (not built yet)
+
+Comparing proposals with how the team actually split past PRDs needs the real model, real PRDs and read access to the team's Jira, so it was not built on the development machine. [`docs/M6_EVAL_HANDOFF.md`](docs/M6_EVAL_HANDOFF.md) describes exactly what to build and how to run it, with the ground truth read from Jira by epic keys.
+
 ### vLLM server requirements (not built by this project)
 
 - `--max-model-len` ≥ 32k (match `VLLM_MAX_CONTEXT_TOKENS`), and `--api-key` set.
