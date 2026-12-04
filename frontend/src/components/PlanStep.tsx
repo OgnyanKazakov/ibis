@@ -4,6 +4,7 @@ import type { Plan, PlanStep as Step } from "../api/types";
 import { useAppInfo } from "../App";
 import { problemsFromDetail, type Problem, type ValidationDetail } from "../model/backlog";
 import { confirmAction, ErrorNotice, OpenQuestions } from "./common";
+import { useWarningCount, WarningList } from "./WarningList";
 import type { StepProps } from "./DraftView";
 
 const KIND_LABELS: Record<Step["kind"], string> = { epic: "Epics", ticket: "Tickets", subtask: "Sub-tasks", link: "Links" };
@@ -20,6 +21,7 @@ export function PlanStep({ draft, handle }: StepProps) {
   const [problems, setProblems] = useState<Problem[]>([]);
   const [starting, setStarting] = useState(false);
   const backlog = draft.backlog;
+  const warningCount = useWarningCount(backlog);
 
   useEffect(() => {
     if (!backlog) return;
@@ -47,8 +49,10 @@ export function PlanStep({ draft, handle }: StepProps) {
 
   const create = async () => {
     if (!plan) return;
+    const warningNote =
+      warningCount > 0 ? ` There ${warningCount === 1 ? "is 1 open review warning" : `are ${warningCount} open review warnings`}.` : "";
     const ok = confirmAction(
-      `Create ${issues} issues and ${links} links in Jira project ${plan.project_key}? This writes to Jira and cannot be undone from here.`,
+      `Create ${issues} issues and ${links} links in Jira project ${plan.project_key}?${warningNote} This writes to Jira and cannot be undone from here.`,
     );
     if (!ok) return;
     setStarting(true);
@@ -128,6 +132,7 @@ export function PlanStep({ draft, handle }: StepProps) {
               </li>
             ))}
           </ol>
+          <WarningList backlog={backlog} jump={false} />
           {health && !jiraConfigured && (
             <p className="notice info">Jira creation is not configured on this server, so the backlog cannot be created from here.</p>
           )}

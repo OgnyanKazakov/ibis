@@ -167,7 +167,7 @@ def test_mapping_field_change_is_its_own_line() -> None:
 def test_first_start_seeds_four_documents(tmp_path: Path) -> None:
     s = store(tmp_path)
     settings = load_settings(llm_provider="fake", jira_issue_type_spike="Task")
-    assert seed_config(s, settings) == ["rules", "prompt_epics", "prompt_tickets", "jira_mapping"]
+    assert seed_config(s, settings) == ["rules", "prompt_epics", "prompt_tickets", "jira_mapping", "review_checks"]
     for v in s.summary():
         assert (v.version, v.author) == (1, "seed")
     assert s.require_active("jira_mapping").content["issue_types"]["Spike"] == "Task"
@@ -226,3 +226,32 @@ def test_malformed_seed_variable_fails_naming_it(tmp_path: Path) -> None:
     with pytest.raises(ConfigError) as err:
         seed_config(store(tmp_path), load_settings(llm_provider="fake", jira_story_points_field="points"))
     assert "JIRA_STORY_POINTS_FIELD" in str(err.value) and "customfield_10016" in str(err.value)
+
+
+# --- Review checks -------------------------------------------------------------------
+
+
+def test_review_checks_defaults_and_ranges(tmp_path: Path) -> None:
+    s = store(tmp_path)
+    seed_config(s, load_settings(llm_provider="fake"))
+    assert s.require_active("review_checks").content == {"max_tickets_per_epic": 12, "near_duplicate_similarity": 0.85}
+    for bad, field in (({"max_tickets_per_epic": 0, "near_duplicate_similarity": 0.85}, "max_tickets_per_epic"),
+                       ({"max_tickets_per_epic": 12, "near_duplicate_similarity": 0.2}, "near_duplicate_similarity"),
+                       ({"max_tickets_per_epic": 12, "near_duplicate_similarity": 0.85, "extra": 1}, "extra")):
+        with pytest.raises(InvalidConfigError) as err:
+            s.save("review_checks", base_version=1, author="Dana", content=bad)
+        assert [p["field"] for p in err.value.problems] == [field]
+    saved = s.save("review_checks", base_version=1, author="Dana", content={"max_tickets_per_epic": 8, "near_duplicate_similarity": 0.9})
+    assert saved.version == 2 and saved.content["max_tickets_per_epic"] == 8
+
+
+def test_existing_four_document_database_gains_only_review_checks(tmp_path: Path) -> None:
+    import sqlite3
+
+    s = store(tmp_path)
+    seed_config(s, load_settings(llm_provider="fake"))
+    with sqlite3.connect(s.path) as conn:  # as a milestone-4b database: no review_checks yet
+        conn.execute("DELETE FROM config_versions WHERE document = 'review_checks'")
+    s.save("rules", base_version=1, author="Dana", content="kept rules")
+    assert seed_config(s, load_settings(llm_provider="fake")) == ["review_checks"]
+    assert s.require_active("rules").content == "kept rules"

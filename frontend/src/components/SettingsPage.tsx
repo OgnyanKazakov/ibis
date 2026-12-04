@@ -11,6 +11,7 @@ import {
   type ConfigVersion,
   type DiffLine,
   type JiraMapping,
+  type ReviewChecksContent,
   type SettingsDocument,
 } from "../api/types";
 import { useSettingsDocument, type SettingsHandle } from "../hooks/useSettingsDocument";
@@ -22,6 +23,7 @@ export const DOCUMENT_LABELS: Record<SettingsDocument, string> = {
   prompt_epics: "Epics prompt",
   prompt_tickets: "Tickets prompt",
   jira_mapping: "Jira mapping",
+  review_checks: "Review checks",
 };
 
 const DESCRIPTIONS: Record<SettingsDocument, string> = {
@@ -29,6 +31,8 @@ const DESCRIPTIONS: Record<SettingsDocument, string> = {
   prompt_epics: "System prompt for pass 1, which proposes the epics.",
   prompt_tickets: "System prompt for pass 2, which proposes the tickets and sub-tasks of one epic.",
   jira_mapping: "How backlog items map onto Jira issue types and fields. Used by the dry-run and by new runs.",
+  review_checks:
+    "Limits for the review warnings on the Tickets and Dry-run steps. Warnings never block creating the backlog.",
 };
 
 /** Placeholders per prompt: name -> [required, what it holds]. */
@@ -104,6 +108,73 @@ function MappingForm({ mapping, onChange }: { mapping: JiraMapping; onChange: (m
           onChange={(default_labels) => set({ default_labels })}
         />
       </fieldset>
+    </div>
+  );
+}
+
+function NumberField({
+  id,
+  label,
+  hint,
+  value,
+  step,
+  min,
+  max,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  hint: string;
+  value: number;
+  step: number;
+  min: number;
+  max: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <input
+        id={id}
+        type="number"
+        inputMode="decimal"
+        step={step}
+        min={min}
+        max={max}
+        aria-describedby={`${id}-hint`}
+        value={Number.isFinite(value) ? value : ""}
+        onChange={(e) => onChange(e.target.value === "" ? Number.NaN : Number(e.target.value))}
+      />
+      <small id={`${id}-hint`} className="hint">
+        {hint}
+      </small>
+    </div>
+  );
+}
+
+function ReviewChecksForm({ checks, onChange }: { checks: ReviewChecksContent; onChange: (c: ReviewChecksContent) => void }) {
+  return (
+    <div className="review-checks-form">
+      <NumberField
+        id="checks-max_tickets_per_epic"
+        label="Maximum tickets per epic"
+        hint="Warn when an epic has more tickets than this (1–100). Keep it in line with the breakdown rules."
+        value={checks.max_tickets_per_epic}
+        step={1}
+        min={1}
+        max={100}
+        onChange={(max_tickets_per_epic) => onChange({ ...checks, max_tickets_per_epic })}
+      />
+      <NumberField
+        id="checks-near_duplicate_similarity"
+        label="Near-duplicate similarity"
+        hint="Warn when two summaries are at least this similar (0.5–1.0). Higher means fewer, closer matches; 1.0 flags only exact duplicates."
+        value={checks.near_duplicate_similarity}
+        step={0.01}
+        min={0.5}
+        max={1}
+        onChange={(near_duplicate_similarity) => onChange({ ...checks, near_duplicate_similarity })}
+      />
     </div>
   );
 }
@@ -350,6 +421,8 @@ function DocumentEditor({ document }: { document: SettingsDocument }) {
       <fieldset disabled={handle.busy}>
         {document === "jira_mapping" ? (
           <MappingForm mapping={handle.content as JiraMapping} onChange={handle.setContent} />
+        ) : document === "review_checks" ? (
+          <ReviewChecksForm checks={handle.content as ReviewChecksContent} onChange={handle.setContent} />
         ) : (
           <>
             <PlaceholderHelp document={document} />

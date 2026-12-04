@@ -36,13 +36,14 @@ from spec2backlog.config import Settings
 from spec2backlog.jira.client import JiraClient, Project
 from spec2backlog.jira.errors import JiraError, JiraNotConfiguredError, JiraRequestError, JiraUnavailableError
 from spec2backlog.jira.plan import Plan, Step, build_plan, substitute
+from spec2backlog.logging_setup import log_event
 from spec2backlog.schema import Backlog
 from spec2backlog.storage.runs import ItemRecord, RunRecord, RunStore
 from spec2backlog.versions.mapping import SETTINGS_LABELS, JiraMapping
 
 MappingSource = Callable[[], tuple[int | None, JiraMapping]]
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("spec2backlog.jira")
 
 
 
@@ -178,6 +179,11 @@ class JiraRunService:
             lock.release()
 
     async def _execute_locked(self, run_id: str, use_current_mapping: bool = False) -> RunView:
+        view = await self._execute_run(run_id, use_current_mapping)
+        log_event(log, "run.end", run=run_id, label=view.label, status=view.status, **view.counts)
+        return view
+
+    async def _execute_run(self, run_id: str, use_current_mapping: bool) -> RunView:
         run = self._load(run_id)
         if all(i.state in ("created", "skipped") for i in run.items):
             if run.status != "completed":
@@ -187,11 +193,23 @@ class JiraRunService:
         mapping, version = self._run_mapping(run, use_current_mapping)
         plan = build_plan(Backlog.model_validate_json(run.backlog_json), self.settings, mapping, version)
         steps = {s.ordinal: s for s in plan.steps}
+        log_event(
+            log,
+            "run.start",
+            run=run_id,
+            label=run.label,
+            project=run.project_key,
+            items=len(run.items),
+            already_created=sum(1 for i in run.items if i.state == "created"),
+            mapping_version=version,
+            draft=run.draft_id,
+        )
         self.store.set_status(run_id, "running")
         try:
             async with self._client_factory() as client:
                 problem = await self._preflight(client, plan, mapping)
                 if problem:
+                    log_event(log, "run.preflight failed", logging.WARNING, run=run_id)
                     self.store.set_status(run_id, "failed_preflight", problem)
                     return self.get(run_id)
                 await self._run_items(client, run, steps, mapping)
@@ -239,6 +257,7 @@ class JiraRunService:
             if item.state == "in_progress":  # outcome unknown: reconcile before any create
                 found, key = await self._reconcile(client, run, step, keys, recorded, mapping)
                 if found:
+                    log_event(log, "run.item adopted", run=run.id, local_id=step.local_id, kind=step.kind, key=key)
                     self.store.mark_item(run.id, item.ordinal, "created", jira_key=key)
                     if key:
                         keys[step.local_id] = key
@@ -255,14 +274,19 @@ class JiraRunService:
                     key = await client.create_issue(body)
             except JiraUnavailableError as exc:
                 # The request may or may not have reached Jira: keep in_progress for reconciliation.
+                log_event(log, "run.item outcome unknown", logging.WARNING, run=run.id, local_id=step.local_id, kind=step.kind)
                 self.store.mark_item(run.id, item.ordinal, "in_progress", error=f"Outcome unknown: {exc}")
                 self.store.set_status(run.id, "partial", str(exc))
                 return
             except JiraRequestError as exc:
+                log_event(
+                    log, "run.item failed", logging.WARNING, run=run.id, local_id=step.local_id, kind=step.kind, jira_status=exc.status
+                )
                 self.store.mark_item(run.id, item.ordinal, "failed", error=str(exc))
                 self.store.set_status(run.id, "partial", str(exc))
                 return
             self.store.mark_item(run.id, item.ordinal, "created", jira_key=key)
+            log_event(log, "run.item created", run=run.id, local_id=step.local_id, kind=step.kind, key=key)
             if key:
                 keys[step.local_id] = key
                 recorded.add(key)

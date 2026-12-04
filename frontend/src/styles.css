@@ -117,3 +117,6 @@ pre.diff { padding: 0; overflow: auto; max-height: 480px; }
 .diff-line.remove { background: rgba(180, 35, 24, 0.15); text-decoration: line-through; text-decoration-color: rgba(180, 35, 24, 0.5); }
 .diff-sign { display: inline-block; width: 1.2em; color: var(--muted); }
 .provenance { font-size: 13px; color: var(--muted); }
+.notice.review-warnings { background: var(--warn-bg); border-style: dashed; }
+.banner { margin: 0; border-radius: 0; }
+.reference { font-family: ui-monospace, monospace; font-size: 12px; }

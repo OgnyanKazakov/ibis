@@ -7,6 +7,8 @@ a JSON object). The backlog itself is not validated here, by design.
 
 from __future__ import annotations
 
+import logging
+
 from dataclasses import asdict
 from typing import Any
 
@@ -14,11 +16,13 @@ from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from spec2backlog.logging_setup import log_event
 from spec2backlog.storage.drafts import DraftNotFoundError, DraftRecord, DraftStep, DraftStore, StaleDraftError
 
 MAX_DRAFT_BYTES = 2 * 1024 * 1024
 
 router = APIRouter(prefix="/api/drafts", tags=["drafts"])
+log = logging.getLogger("spec2backlog.drafts")
 
 
 class RequestTooLargeError(Exception):
@@ -103,7 +107,9 @@ def _out(record: DraftRecord) -> DraftOut:
 
 @router.post("", response_model=DraftOut, status_code=201, dependencies=[Depends(limit_body)])
 def create_draft(body: DraftCreate, request: Request) -> DraftOut:
-    return _out(_store(request).create(**body.model_dump()))
+    draft = _store(request).create(**body.model_dump())
+    log_event(log, "draft.created", draft=draft.id, step=draft.step)
+    return _out(draft)
 
 
 @router.get("", response_model=list[DraftSummaryOut])
@@ -124,6 +130,7 @@ def save_draft(draft_id: str, body: DraftSave, request: Request) -> DraftOut:
 @router.delete("/{draft_id}", status_code=204)
 def delete_draft(draft_id: str, request: Request) -> Response:
     _store(request).delete(draft_id)
+    log_event(log, "draft.deleted", draft=draft_id)
     return Response(status_code=204)
 
 

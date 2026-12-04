@@ -12,9 +12,11 @@ from pydantic import ValidationError
 
 from spec2backlog.proposal.templates import HTML_COMMENT, PLACEHOLDER, TemplateError, render
 from spec2backlog.versions.mapping import JiraMapping
+from spec2backlog.versions.review_checks import ReviewChecks
 
-Document = Literal["rules", "prompt_epics", "prompt_tickets", "jira_mapping"]
-DOCUMENTS: tuple[Document, ...] = ("rules", "prompt_epics", "prompt_tickets", "jira_mapping")
+Document = Literal["rules", "prompt_epics", "prompt_tickets", "jira_mapping", "review_checks"]
+DOCUMENTS: tuple[Document, ...] = ("rules", "prompt_epics", "prompt_tickets", "jira_mapping", "review_checks")
+STRUCTURED = {"jira_mapping": JiraMapping, "review_checks": ReviewChecks}
 
 PLACEHOLDERS: dict[str, dict[str, bool]] = {
     # name -> required
@@ -37,11 +39,11 @@ def _text(document: str, content: Any) -> str:
 
 def validate_content(document: Document, content: Any) -> Any:
     """Return the normalized content, or raise InvalidConfigError listing every problem."""
-    if document == "jira_mapping":
+    if document in STRUCTURED:
         if not isinstance(content, dict):
-            raise InvalidConfigError([{"field": "content", "message": "the Jira mapping must be an object"}])
+            raise InvalidConfigError([{"field": "content", "message": f"{document} must be an object"}])
         try:
-            return JiraMapping.model_validate(content).model_dump()
+            return STRUCTURED[document].model_validate(content).model_dump()
         except ValidationError as exc:
             raise InvalidConfigError(
                 [

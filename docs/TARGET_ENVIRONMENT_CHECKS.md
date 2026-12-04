@@ -8,11 +8,12 @@ These checks run **only on a machine that can reach the real vLLM server and a r
   - M2 (vLLM), from `openspec/changes/archive/2026-12-01-add-backlog-proposal`
   - M3 (Jira), from `openspec/changes/archive/2026-12-01-add-jira-creation`
   - M4a (UI), from `openspec/changes/archive/2026-12-01-add-review-ui`
-  - M4b (Settings), from `openspec/changes/add-settings-versioning`: the J-check mapping steps, the U3 resume choice, and U5
+  - M4b (Settings), from `openspec/changes/archive/2026-12-02-add-settings-versioning`: the J-check mapping steps, the U3 resume choice, and U5
+  - M5 (hardening), from `openspec/changes/archive/2026-12-04-add-hardening`: review warnings (U6) and deployment with Docker Compose (D1)
 
 ## Rules for whoever runs this
 
-1. **Run the sections in order: P → V → J → U.** Inside a section, run the checks in order. If a check fails, stop that section and record the failure. Later sections may still run only if they don't depend on it (the dependencies are listed per check).
+1. **Run the sections in order: P → V → J → U → D.** Inside a section, run the checks in order. If a check fails, stop that section and record the failure. Later sections may still run only if they don't depend on it (the dependencies are listed per check).
 2. **Use a dedicated Jira test project only.** It is called `TEST` below, so substitute its real key everywhere. Our project keys are two letters and issue keys are that prefix plus a sequential number (for example `LM-8888`), so expect keys like `<KEY>-1234` in every result. The tool never builds keys itself: it records whatever key Jira returns. Never point these checks at a team's working project. Every issue created here carries a run label `s2b-…`, so it can be found and removed (check J9).
 3. **Never change code to make a check pass.** Most failures are fixed by a setting. The "On failure" line of each check names which one. If a check needs a code change, record the exact error and evidence, and stop. The fix goes through OpenSpec on the development side.
 4. **Never paste secrets into evidence, screenshots, issues or commits.** Tokens live only in `backend/.env`. Before saving a screenshot, check that no token, password or personal data is visible.
@@ -602,6 +603,70 @@ Restore `.env` afterwards and restart.
 
 **Evidence:** `U5-01` … `U5-07`.
 
+### U6. Review warnings
+
+**Depends on:** U2 (a draft with real proposed tickets), or any draft on the Tickets step.
+
+**Steps:**
+1. Open a draft on **3. Review the tickets**. Check the box **Review warnings (N)** is shown below the tickets. If N is 0, it says "No warnings: …".
+   → `U6-01-warnings.png`
+2. Change one ticket's **Summary** to exactly another ticket's summary. Check a warning "Duplicate tickets: X and Y have the same summary" appears, and that **Continue to dry-run** stays enabled. Click **Go to X** and check the cursor lands in X's summary.
+   → `U6-02-duplicate.png`
+3. Make a cycle: on ticket A tick ticket B under **Depends on**, and on B tick A. Check a warning "Dependency cycle: A → B → A" appears (A is the earlier ticket in the list).
+   → `U6-03-cycle.png`
+4. In **Settings → Review checks**, set **Maximum tickets per epic** to 1 and save. Back on the draft (reload it), check each epic with 2 or more tickets has the warning "Epic E… has N tickets, more than the limit of 1". Restore the previous Review checks version afterwards (History → **Restore**).
+   → `U6-04-limit.png`
+5. Undo the duplicate and the cycle. On **4. Dry-run**, check the warnings box is there too. Click **Create …** and check that the confirmation mentions the open warnings only when there are some. Cancel it: don't create.
+   → `U6-05-dry-run.png`
+
+**Pass when:** every check in steps 1–5 holds, warnings never disable a button, and the console shows no errors.
+
+**Evidence:** `U6-01` … `U6-05`.
+
+---
+
+## D. Deployment (milestone 5)
+
+### D1. Run with Docker Compose against the real vLLM and Jira
+
+**Depends on:** P1, V1, J1. It runs the same `backend/.env` as the earlier checks, inside a container. Stop any backend you started by hand first (`pkill -f "uvicorn spec2backlog" || true`), so port 8000 is free.
+
+**Steps:**
+```bash
+cd <repo root>
+grep -E '^(FRONTEND_DIST_DIR|SEED_CONTENT_DIR|DATABASE_PATH)=.+' backend/.env && echo "REMOVE these three: the image sets them"
+docker compose up -d --build 2>&1 | tail -5 > "$EVID/D1-up.txt"
+sleep 30; docker compose ps > "$EVID/D1-ps.txt"                          # STATUS must show (healthy)
+curl -sS http://localhost:8000/api/health | tee "$EVID/D1-health.json"
+curl -sS http://localhost:8000/api/jira/projects | python3 -m json.tool > "$EVID/D1-projects.json"
+curl -sS -X POST http://localhost:8000/api/propose/epics -H 'Content-Type: application/json' -H 'X-Request-ID: d1-propose' \
+  -d "$(python3 -c 'import json;print(json.dumps({"spec_text":open("backend/tests/fixtures/sample_prd.md").read()+"\nD1-MARKER","project_key":"TEST"}))')" \
+  | python3 -c 'import json,sys;d=json.load(sys.stdin);print(len(d.get("epics",[])),"epics; versions",d.get("versions"))' | tee "$EVID/D1-propose.txt"
+docker compose logs --no-log-prefix > "$EVID/D1-logs.txt"
+grep -c "d1-propose" "$EVID/D1-logs.txt"; grep -c "D1-MARKER" "$EVID/D1-logs.txt"     # expect ≥1, then 0
+docker compose exec -T spec2backlog id > "$EVID/D1-user.txt"
+docker compose down && docker compose up -d && sleep 30
+curl -sS http://localhost:8000/api/settings | python3 -m json.tool > "$EVID/D1-settings-after-restart.json"
+```
+
+The volume holds the earlier checks' data only if it was created now. That's fine: D1 needs only Settings and the draft list to survive the restart.
+
+**Pass when:**
+- `D1-ps.txt` shows the service `(healthy)`.
+- `D1-health.json` names the real model (V1) and the Jira flavor.
+- `D1-projects.json` lists `TEST`, so the container reaches Jira.
+- `D1-propose.txt` shows 2–8 epics and the Settings versions, so the container reaches vLLM.
+- The logs contain the request ID `d1-propose`, and **0** occurrences of `D1-MARKER`.
+- `D1-user.txt` shows `uid=10001(app)`, not root.
+- After `down` / `up -d`, `D1-settings-after-restart.json` still lists all five documents with the same versions.
+- No Jira issues were created by this check.
+
+**On failure:**
+- Unhealthy: run `docker compose logs`. A startup error names the setting.
+- `/api/jira/projects` or the proposal fails only inside the container: the container cannot resolve or reach the host. Use names or IPs reachable from containers in `backend/.env`, and check proxies and DNS.
+
+**Evidence:** `D1-up.txt`, `D1-ps.txt`, `D1-health.json`, `D1-projects.json`, `D1-propose.txt`, `D1-logs.txt`, `D1-user.txt`, `D1-settings-after-restart.json`.
+
 ---
 
 ## Results
@@ -629,6 +694,8 @@ Fill one row per check. Keep the notes short but exact: values set, errors seen,
 | U3 | NOT RUN | | | | label: |
 | U4 | NOT RUN | | | | |
 | U5 | NOT RUN | | | | versions created: |
+| U6 | NOT RUN | | | | |
+| D1 | NOT RUN | | | | image built on: ; health: |
 
 ## Reporting back
 

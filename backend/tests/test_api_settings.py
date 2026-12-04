@@ -23,6 +23,7 @@ def test_seeded_on_startup_and_listed(tmp_path: Path) -> None:
         ("prompt_epics", 1, "seed"),
         ("prompt_tickets", 1, "seed"),
         ("jira_mapping", 1, "seed"),
+        ("review_checks", 1, "seed"),
     ]
     mapping = api.get("/api/settings/jira_mapping").json()["content"]
     assert mapping["issue_types"]["Sub-task"] == "Sub-task" and mapping["link_type"] == "Blocks"

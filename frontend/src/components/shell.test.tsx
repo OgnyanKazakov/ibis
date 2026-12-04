@@ -76,7 +76,8 @@ describe("routing and errors", () => {
     const { render } = await import("@testing-library/react");
     const { App } = await import("../App");
     render(<App />); // fetch stays blocked
-    expect(await screen.findByText("Cannot reach the backend.")).toBeTruthy();
+    expect(await screen.findByRole("alert", { name: "Backend unreachable" })).toBeTruthy();
+    expect((await screen.findAllByText("Cannot reach the backend.")).length).toBe(2); // banner + the list's own error
   });
 
   test("steps not yet reachable are disabled", async () => {

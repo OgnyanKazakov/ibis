@@ -7,7 +7,7 @@ The browser page where tech leads and architects edit the breakdown rules, promp
 ## Requirements
 
 ### Requirement: Settings page
-The UI SHALL offer a Settings page, reachable from the header on every screen. It SHALL have one tab per document: Breakdown rules, Epics prompt, Tickets prompt and Jira mapping. Each tab SHALL show the active version's number, author and time.
+The UI SHALL offer a Settings page, reachable from the header on every screen. It SHALL have one tab per document: Breakdown rules, Epics prompt, Tickets prompt, Jira mapping and Review checks. Each tab SHALL show the active version's number, author and time.
 
 #### Scenario: Open Settings
 - **WHEN** the TL clicks Settings in the header
@@ -44,3 +44,10 @@ Each tab SHALL list the document's versions newest first, with author, time and 
 #### Scenario: Diff against previous
 - **WHEN** the TL opens the diff of rules version 2 against version 1
 - **THEN** added lines and removed lines are each marked distinctly
+
+### Requirement: Review checks form
+The Review checks tab SHALL edit the maximum tickets per epic and the near-duplicate similarity in labelled number inputs. It SHALL explain each one, and save, compare and restore like the other tabs.
+
+#### Scenario: Lower the epic limit
+- **WHEN** the TL sets the maximum tickets per epic to 8 and saves as "Dana"
+- **THEN** a new version is active with 8, and the Tickets step warns about epics with more than 8 tickets

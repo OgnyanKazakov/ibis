@@ -11,6 +11,8 @@ export interface FriendlyError {
   list?: string[];
   /** The model's raw output, shown collapsed. */
   raw?: string;
+  /** The server's request ID, shown as "Reference: …" so the log line can be found. */
+  reference?: string;
 }
 
 type Body = Record<string, unknown>;
@@ -21,6 +23,12 @@ const strings = (value: unknown) => (Array.isArray(value) ? value.map(String) : 
 const num = (value: unknown) => (typeof value === "number" ? value.toLocaleString("en-US") : "?");
 
 export function describeError(error: unknown): FriendlyError {
+  const described = describe(error);
+  const reference = error instanceof ApiError ? str(asBody(error.body).request_id) : undefined;
+  return reference ? { ...described, reference } : described;
+}
+
+function describe(error: unknown): FriendlyError {
   if (error instanceof NetworkError) {
     return { title: "Cannot reach the backend.", detail: "Check that the service is running and try again." };
   }
@@ -105,6 +113,9 @@ export function describeError(error: unknown): FriendlyError {
 
     case 500:
       if (kind === "prompt_template") return { title: "A prompt template is broken.", detail: message };
+      if (kind === "internal_error") {
+        return { title: "The server hit an unexpected error.", detail: "Try again. If it keeps happening, report the reference below." };
+      }
       return { title: "The backend failed unexpectedly.", detail: message };
 
     default:

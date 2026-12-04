@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -87,6 +87,23 @@ class Settings(BaseSettings):
 
     # --- UI -------------------------------------------------------------------
     frontend_dist_dir: Path | None = None
+
+    # --- Seeding and logging ----------------------------------------------------
+    seed_content_dir: Path | None = None  # holds prompts/ and rules/; None = the source checkout
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    log_format: Literal["text", "json"] = "text"
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _upper(cls, value: object) -> object:
+        return value.upper() if isinstance(value, str) else value
+
+    @field_validator("seed_content_dir")
+    @classmethod
+    def _seed_dir(cls, value: Path | None) -> Path | None:
+        if value is not None and not ((value / "rules" / "breakdown.md").is_file() and (value / "prompts").is_dir()):
+            raise ValueError(f"{value} must contain rules/breakdown.md and prompts/")
+        return value
 
     @field_validator("frontend_dist_dir")
     @classmethod

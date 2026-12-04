@@ -1,8 +1,9 @@
 import { createContext, useContext, useEffect, useState } from "react";
-import { api } from "./api/client";
+import { api, NetworkError } from "./api/client";
 import type { Health } from "./api/types";
 import { DraftList } from "./components/DraftList";
 import { DraftView } from "./components/DraftView";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { SettingsPage } from "./components/SettingsPage";
 import { navigate, parseRoute, settingsPath, usePath } from "./router";
 
@@ -18,9 +19,22 @@ export const useAppInfo = () => useContext(AppInfoContext);
 export function App() {
   const route = parseRoute(usePath());
   const [health, setHealth] = useState<Health | null>(null);
+  const [unreachable, setUnreachable] = useState(false);
+
+  const checkHealth = () =>
+    api.health().then(
+      (h) => {
+        setHealth(h);
+        setUnreachable(false);
+      },
+      (e: unknown) => {
+        setHealth(null);
+        setUnreachable(e instanceof NetworkError);
+      },
+    );
 
   useEffect(() => {
-    api.health().then(setHealth, () => setHealth(null));
+    void checkHealth();
   }, []);
 
   return (
@@ -62,7 +76,16 @@ export function App() {
           </span>
         )}
       </header>
+      {unreachable && (
+        <div className="notice error banner" role="alert" aria-label="Backend unreachable">
+          <strong>Cannot reach the backend.</strong> Check that the service is running.{" "}
+          <button type="button" onClick={() => void checkHealth()}>
+            Retry
+          </button>
+        </div>
+      )}
       <main>
+        <ErrorBoundary key={`${route.name}-${"id" in route ? route.id : ""}`}>
         {route.name === "list" && <DraftList />}
         {route.name === "draft" && <DraftView key={route.id} id={route.id} />}
         {route.name === "settings" && <SettingsPage document={route.document} />}
@@ -71,6 +94,7 @@ export function App() {
             <strong>Page not found.</strong> <a href="/">Back to drafts</a>
           </div>
         )}
+        </ErrorBoundary>
       </main>
     </AppInfoContext.Provider>
   );

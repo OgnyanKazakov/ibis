@@ -19,6 +19,7 @@ export function ErrorNotice({ error, onDismiss }: { error: unknown; onDismiss?: 
           ))}
         </ul>
       )}
+      {e.reference && <p className="reference">Reference: {e.reference}</p>}
       {e.raw && (
         <details>
           <summary>Raw model output</summary>
@@ -173,6 +174,10 @@ export function OpenQuestions({ questions }: { questions: string[] }) {
 export function focusField(itemId: string, field: string) {
   const el = document.getElementById(fieldDomId(itemId, field));
   if (!el) return;
+  // Open any collapsed section (e.g. "Epic details") so the field can take focus.
+  for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+    if (parent instanceof HTMLDetailsElement) parent.open = true;
+  }
   el.scrollIntoView?.({ block: "center" });
   el.focus();
 }

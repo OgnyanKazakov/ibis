@@ -207,3 +207,38 @@ def test_missing_settings_complete(monkeypatch: pytest.MonkeyPatch) -> None:
     for k, v in {"JIRA_FLAVOR": "datacenter", "JIRA_BASE_URL": "https://j", "JIRA_PAT": "p"}.items():
         monkeypatch.setenv(k, v)
     assert load_settings(llm_provider="fake").jira_missing_settings() == []
+
+
+# --- Seeding folder and logging settings ------------------------------------------
+
+
+def test_logging_settings_defaults_and_validation() -> None:
+    s = load_settings(llm_provider="fake")
+    assert (s.log_level, s.log_format, s.seed_content_dir) == ("INFO", "text", None)
+    assert load_settings(llm_provider="fake", log_level="debug").log_level == "DEBUG"
+    with pytest.raises(ConfigError) as err:
+        load_settings(llm_provider="fake", log_format="xml")
+    assert "LOG_FORMAT" in str(err.value) and "json" in str(err.value)
+
+
+def test_seed_content_dir_must_hold_seed_files(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as err:
+        load_settings(llm_provider="fake", seed_content_dir=tmp_path)
+    assert "SEED_CONTENT_DIR" in str(err.value) and "rules/breakdown.md" in str(err.value)
+
+
+def test_seeding_uses_seed_content_dir(tmp_path: Path) -> None:
+    import shutil
+
+    from conftest import REPO_ROOT
+    from spec2backlog.versions.seed import seed_config
+    from spec2backlog.versions.store import ConfigStore
+
+    app = tmp_path / "app"
+    shutil.copytree(REPO_ROOT / "prompts", app / "prompts")
+    (app / "rules").mkdir()
+    (app / "rules" / "breakdown.md").write_text("Rules from the image folder")
+    settings = load_settings(llm_provider="fake", seed_content_dir=app)
+    store = ConfigStore(tmp_path / "app.db")
+    seed_config(store, settings)
+    assert store.require_active("rules").content == "Rules from the image folder"

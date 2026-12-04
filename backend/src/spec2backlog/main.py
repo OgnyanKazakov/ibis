@@ -7,6 +7,9 @@ With FRONTEND_DIST_DIR set, the same process also serves the built UI.
 
 from __future__ import annotations
 
+import logging
+import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -23,6 +26,8 @@ from spec2backlog.api.settings import install_settings_error_handlers
 from spec2backlog.api.settings import router as settings_router
 from spec2backlog.api.propose import router as propose_router
 from spec2backlog.config import Settings, load_settings
+from spec2backlog.logging_setup import configure as configure_logging
+from spec2backlog.logging_setup import log_event, request_id_from, request_id_var
 from spec2backlog.jira.runner import JiraRunService, MappingSource
 from spec2backlog.llm import LLMClient, create_llm_client
 from spec2backlog.proposal.service import ProposalService
@@ -34,6 +39,9 @@ from spec2backlog.versions.seed import seed_config, warn_about_drift
 from spec2backlog.versions.source import StoredTemplateSource
 from spec2backlog.versions.mapping import JiraMapping
 from spec2backlog.versions.store import ConfigStore
+
+
+log = logging.getLogger("spec2backlog.http")
 
 
 class HealthResponse(BaseModel):
@@ -62,11 +70,13 @@ def create_app(
     config: ConfigStore | None = None,
 ) -> FastAPI:
     settings = settings or load_settings()
+    configure_logging(settings)
     if config is None:
         config = ConfigStore(settings.database_path)
         seed_config(config, settings)  # version 1 of each document, from prompts/, rules/ and .env
         warn_about_drift(config, settings)
     app = FastAPI(title="Spec-to-Backlog", description=_pkg_doc or "")
+    app.middleware("http")(_request_context)
     app.state.settings = settings
     app.state.config = config
     app.state.proposals = ProposalService(
@@ -102,6 +112,36 @@ def create_app(
     if settings.frontend_dist_dir is not None:
         _serve_ui(app, settings.frontend_dist_dir)
     return app
+
+
+async def _request_context(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+    """Request ID, one log line per request, and a JSON 500 for anything unexpected."""
+    request_id = request_id_from(request.headers.get("x-request-id"))
+    token = request_id_var.set(request_id)
+    started = time.perf_counter()
+    try:
+        try:
+            response = await call_next(request)
+        except Exception:
+            log.exception("http.unhandled_error")
+            response = JSONResponse(
+                status_code=500,
+                content={"error": "internal_error", "message": "Unexpected server error", "request_id": request_id},
+            )
+        response.headers["X-Request-ID"] = request_id
+        level = logging.INFO if request.url.path.startswith("/api") else logging.DEBUG
+        log_event(
+            log,
+            "http.request",
+            level,
+            method=request.method,
+            path=request.url.path,
+            status=response.status_code,
+            duration_ms=round((time.perf_counter() - started) * 1000, 1),
+        )
+        return response
+    finally:
+        request_id_var.reset(token)
 
 
 def _serve_ui(app: FastAPI, dist: Path) -> None:

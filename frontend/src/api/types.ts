@@ -215,7 +215,7 @@ export interface DraftSave {
 
 // --- Settings (api/settings.py, versions/) --------------------------------------
 
-export const SETTINGS_DOCUMENTS = ["rules", "prompt_epics", "prompt_tickets", "jira_mapping"] as const;
+export const SETTINGS_DOCUMENTS = ["rules", "prompt_epics", "prompt_tickets", "jira_mapping", "review_checks"] as const;
 export type SettingsDocument = (typeof SETTINGS_DOCUMENTS)[number];
 
 export const ISSUE_KINDS = ["Epic", "Story", "Task", "Spike", "Bug", "Sub-task"] as const;
@@ -230,7 +230,12 @@ export interface JiraMapping {
   default_labels: string[];
 }
 
-export type SettingsContent = string | JiraMapping;
+export interface ReviewChecksContent {
+  max_tickets_per_epic: number;
+  near_duplicate_similarity: number;
+}
+
+export type SettingsContent = string | JiraMapping | ReviewChecksContent;
 
 export interface ConfigVersionMeta {
   document: SettingsDocument;

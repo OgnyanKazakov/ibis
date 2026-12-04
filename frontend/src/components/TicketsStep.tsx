@@ -20,6 +20,7 @@ import { confirmAction, ErrorNotice, ListField, OpenQuestions, ProblemList, prob
 import type { StepProps } from "./DraftView";
 import { EpicFields, generateTickets } from "./EpicsStep";
 import { provenanceText } from "../model/provenance";
+import { WarningList } from "./WarningList";
 
 type Edit = (change: (backlog: Backlog) => Backlog) => void;
 
@@ -308,6 +309,7 @@ export function TicketsStep({ draft, handle, editBacklog, failures, setFailures 
         })}
       </fieldset>
       <ProblemList problems={problems} title="Fix these before the dry-run:" />
+      <WarningList backlog={backlog} />
       <div className="actions">
         <button type="button" className="primary" disabled={problems.length > 0 || busy !== null} onClick={() => handle.goTo("plan")}>
           Continue to dry-run

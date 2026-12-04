@@ -35,6 +35,14 @@ The flow: **Spec** (paste the PRD, choose the Jira project) → **Epics** (edit,
 
 **Settings** (header link): one tab each for the breakdown rules, the epics prompt, the tickets prompt and the Jira mapping. Each tab edits the active version, needs **Your name** to save, and shows the history with **View**, **Diff with previous** / **Diff with active** and **Restore**. The prompt tabs list the placeholders the prompt can use. A save is live for the next proposal or run. The Tickets step shows which versions generated the backlog ("Generated with rules v4 · epics prompt v2 · tickets prompt v5 · model …"). On Results, a stopped run offers **Resume with current mapping (vN)** when the mapping changed since the run started; plain **Resume** keeps the run's own mapping. See [Settings](#settings-rules-prompts-and-jira-mapping) for the API.
 
+**Review warnings** (Tickets and Dry-run steps): non-blocking checks that list:
+- an epic with more tickets than allowed, or with none
+- duplicate or near-duplicate summaries (epics, tickets, and the sub-tasks of one ticket)
+- a dependency on a ticket that isn't in the backlog
+- a dependency cycle, spelled out as `E1-T1 → E1-T2 → E2-T1 → E1-T1`
+
+Each warning has a **Go to** link, and the create confirmation mentions how many are open. The limits (maximum tickets per epic, default 12; near-duplicate similarity, default 0.85) are the **Review checks** document in Settings.
+
 **Development** (two terminals; Vite forwards `/api` to the backend):
 
 ```bash
@@ -109,13 +117,14 @@ A draft keeps the TL's work between requests and page reloads: the pasted PRD, t
 
 ## Settings: rules, prompts and Jira mapping
 
-Architects tune the tool without touching files or `.env`. There are four **documents**, each with its own version history in the SQLite database:
+Architects tune the tool without touching files or `.env`. There are five **documents**, each with its own version history in the SQLite database:
 
 | Document | Content | Used by |
 |---|---|---|
 | `rules` | Breakdown rules (text), injected as `{{rules}}` | both passes |
 | `prompt_epics` | System prompt for pass 1 | epic proposals |
 | `prompt_tickets` | System prompt for pass 2 | ticket proposals |
+| `review_checks` | `max_tickets_per_epic` (1–100, default 12) and `near_duplicate_similarity` (0.5–1.0, default 0.85) for the review warnings | the Tickets and Dry-run steps |
 | `jira_mapping` | Issue type names for Epic, Story, Task, Spike, Bug and Sub-task; `story_points_field`, `epic_link_field`, `epic_name_field` (empty or `customfield_<digits>`); `link_type`; `default_labels` (added to every created issue) | dry-run and Jira runs |
 
 - **The newest version is live.** A save applies to the next proposal or run, with no restart.
@@ -198,6 +207,44 @@ Use a **service account**. Its credentials stay in the backend's `.env` only.
 - **Project permissions** for the account: *Browse Projects*, *Create Issues*, *Link Issues* (and *Edit Issues* if your scheme requires it to set the parent).
 - Every field we set must be on the project's **create screen** for that issue type, or Jira rejects it: labels, the story points field if configured, and on DC Epic Link / Epic Name.
 
+## Deployment with Docker Compose
+
+One image serves the UI and the API on port 8000. vLLM and Jira stay external.
+
+```bash
+cp .env.example backend/.env           # then edit: VLLM_*, JIRA_*, ...
+docker compose up -d --build            # build the image and start
+docker compose ps                       # STATUS shows (healthy) within ~30 s
+curl -s localhost:8000/api/health
+docker compose logs -f                  # follow the logs
+docker compose down                     # stop; the database volume is kept
+```
+
+- **Image:**
+  - Two stages: `node:24-slim` builds the UI, then `python:3.12-slim` runs the backend.
+  - It runs as a non-root user (UID 10001), keeps the SQLite database in the volume `spec2backlog_s2b-data` at `/data`, and has a health check on `/api/health`, which never contacts vLLM or Jira.
+  - It contains the seed `prompts/` and `rules/`, and no `.env`, tests or `node_modules`.
+  - The base images use major/minor tags. Pin digests if your registry policy requires it.
+- **`backend/.env` in the container:** the same keys as for a local run, except `FRONTEND_DIST_DIR`, `SEED_CONTENT_DIR` and `DATABASE_PATH`. The image sets those three, so leave them empty or unset. `VLLM_BASE_URL` must be reachable from the container, so use the vLLM box's host name, not `localhost`.
+- **Port and env file:** `S2B_PORT=8080 docker compose up -d` publishes another port, and `S2B_ENV_FILE=path/to/file` uses another env file.
+- **Backups:** the volume holds drafts, run records (the local-ID → Jira-key mapping) and every Settings version. Back it up like any database file, for example `docker run --rm -v spec2backlog_s2b-data:/data -v "$PWD":/backup alpine tar czf /backup/s2b-data.tgz -C /data .`.
+
+## Logging
+
+Logs go to stderr, so `docker compose logs` shows them.
+- **`LOG_LEVEL`:** `DEBUG`, `INFO` (default), `WARNING` or `ERROR`.
+- **`LOG_FORMAT`:**
+  - `text` (default): readable lines, for example `… INFO spec2backlog.jira run.item created rid=… run=… local_id=E1 kind=epic key=LM-1201`.
+  - `json`: one JSON object per line with `time`, `level`, `logger`, `message` and `request_id`, plus the event's fields.
+- **Request IDs:** every API request gets one line with method, path, status and `duration_ms`. Its request ID comes from an incoming `X-Request-ID` header (letters, digits, `-` and `_`, up to 64 characters) or is generated, and is returned in `X-Request-ID`. A background Jira run keeps the request ID of the request that started it.
+- **Events:**
+  - `proposal` (pass, counts, duration, versions)
+  - `run.start`, `run.item created` (local ID → Jira key), `run.item failed`, `run.item outcome unknown`, `run.item adopted`, `run.preflight failed`, `run.end`
+  - `settings.saved` and `settings.restored`
+  - `draft.created` and `draft.deleted`
+- **Never logged:** secrets, PRD text, prompts, model output, and issue descriptions or acceptance criteria. Events carry only IDs, counts, Jira keys, versions, statuses and durations.
+- **Unexpected errors:** an unexpected error returns `500` with `{"error": "internal_error", "request_id": …}`. The UI shows it as "Reference: …", and the traceback is in the log under the same request ID.
+
 ## Configuration
 
 Every setting is listed with comments in [`.env.example`](.env.example). Environment variables override `.env`, and empty values count as unset.
@@ -209,6 +256,7 @@ Every setting is listed with comments in [`.env.example`](.env.example). Environ
 | Jira | `JIRA_FLAVOR` (`cloud`/`datacenter`), `JIRA_BASE_URL`, `JIRA_DEFAULT_PROJECT`, `JIRA_EMAIL` + `JIRA_API_TOKEN` (Cloud), `JIRA_PAT` (Data Center) |
 | Jira mapping (**seed only**, see [Settings](#settings-rules-prompts-and-jira-mapping)) | `JIRA_STORY_POINTS_FIELD`, `JIRA_EPIC_LINK_FIELD`, `JIRA_EPIC_NAME_FIELD` (DC), `JIRA_LINK_TYPE` (`Blocks`), `JIRA_ISSUE_TYPE_{EPIC,STORY,TASK,SPIKE,BUG,SUBTASK}` |
 | Storage | `DATABASE_PATH` (`data/spec2backlog.db`, git-ignored): drafts and Jira runs |
+| Logging and seeding | `LOG_LEVEL` (`INFO`), `LOG_FORMAT` (`text`/`json`), `SEED_CONTENT_DIR` (folder with `prompts/` and `rules/` for seeding; empty = the source checkout; the image sets `/app`) |
 | UI | `FRONTEND_DIST_DIR`: folder of the built UI (must contain `index.html`); when set, the backend serves the UI. Leave empty in development. |
 
 ### Still to confirm

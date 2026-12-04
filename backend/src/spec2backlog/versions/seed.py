@@ -8,24 +8,27 @@ from pathlib import Path
 from spec2backlog.config import ConfigError, Settings
 from spec2backlog.proposal.templates import DEFAULT_CONTENT_ROOT, FileTemplateSource
 from spec2backlog.versions.mapping import SEED_VARIABLES, JiraMapping
+from spec2backlog.versions.review_checks import ReviewChecks
 from spec2backlog.versions.store import ConfigStore
 from spec2backlog.versions.validation import InvalidConfigError
 
 log = logging.getLogger(__name__)
 
 
-def seed_config(store: ConfigStore, settings: Settings, content_root: Path = DEFAULT_CONTENT_ROOT) -> list[str]:
+def seed_config(store: ConfigStore, settings: Settings, content_root: Path | None = None) -> list[str]:
     """Create version 1 of every document that has none. Returns the documents seeded.
 
-    A missing seed file raises TemplateError naming it (only when it is needed).
+    Seed files come from ``content_root``, else SEED_CONTENT_DIR, else the source
+    checkout. A missing seed file raises TemplateError naming it (only when needed).
     """
-    files = FileTemplateSource(content_root)
+    files = FileTemplateSource(content_root or settings.seed_content_dir or DEFAULT_CONTENT_ROOT)
     seeded = []
     sources = {
         "rules": (files.rules, "Seeded from rules/breakdown.md"),
         "prompt_epics": (lambda: files.prompt("epics"), "Seeded from prompts/epics.md"),
         "prompt_tickets": (lambda: files.prompt("tickets"), "Seeded from prompts/tickets.md"),
         "jira_mapping": (lambda: _seed_mapping(settings), "Seeded from .env (JIRA_* settings)"),
+        "review_checks": (lambda: ReviewChecks().model_dump(), "Seeded with the built-in defaults"),
     }
     for document, (load, note) in sources.items():
         if store.active(document) is None and store.seed(document, load(), note):

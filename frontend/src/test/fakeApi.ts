@@ -595,6 +595,7 @@ export const SEED_SETTINGS: Record<SettingsDocument, SettingsContent> = {
   prompt_epics: "Split the PRD into epics.\n\n{{rules}}\n\n{{schema}}\n\nExtra: {{extra_instructions}}",
   prompt_tickets: "Propose tickets for one epic.\n\n{{rules}}\n\n{{schema}}\n\nEpic: {{epic}}\nOther epics: {{other_epics}}",
   jira_mapping: SEED_MAPPING,
+  review_checks: { max_tickets_per_epic: 12, near_duplicate_similarity: 0.85 },
 };
 
 const withoutContent = ({ content: _c, ...meta }: ConfigVersion) => clone(meta);
@@ -606,6 +607,17 @@ const PLACEHOLDERS: Record<string, Record<string, boolean>> = {
 };
 
 function validateSetting(document: SettingsDocument, content: SettingsContent): { field: string; message: string }[] {
+  if (document === "review_checks") {
+    const c = content as { max_tickets_per_epic: number; near_duplicate_similarity: number };
+    const problems = [];
+    if (!Number.isInteger(c.max_tickets_per_epic) || c.max_tickets_per_epic < 1 || c.max_tickets_per_epic > 100) {
+      problems.push({ field: "max_tickets_per_epic", message: "Input should be between 1 and 100" });
+    }
+    if (!(c.near_duplicate_similarity >= 0.5 && c.near_duplicate_similarity <= 1)) {
+      problems.push({ field: "near_duplicate_similarity", message: "Input should be between 0.5 and 1.0" });
+    }
+    return problems;
+  }
   if (document === "jira_mapping") {
     const m = content as JiraMapping;
     const problems = [];

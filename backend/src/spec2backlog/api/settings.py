@@ -7,6 +7,8 @@ problems by field).
 
 from __future__ import annotations
 
+import logging
+
 from dataclasses import asdict
 from typing import Any
 
@@ -14,6 +16,7 @@ from fastapi import APIRouter, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from spec2backlog.logging_setup import log_event
 from spec2backlog.versions.diff import as_text, line_diff
 from spec2backlog.versions.store import (
     ConfigStore,
@@ -27,6 +30,7 @@ from spec2backlog.versions.store import (
 from spec2backlog.versions.validation import InvalidConfigError
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
+log = logging.getLogger("spec2backlog.settings")
 
 
 class VersionOut(BaseModel):
@@ -89,11 +93,11 @@ def get_active(document: str, request: Request) -> VersionOut:
 
 @router.put("/{document}", response_model=VersionOut, status_code=201)
 def save(document: str, body: SaveRequest, request: Request) -> VersionOut:
-    return _out(
-        _store(request).save(
-            check_document(document), base_version=body.base_version, author=body.author, note=body.note, content=body.content
-        )
+    saved = _store(request).save(
+        check_document(document), base_version=body.base_version, author=body.author, note=body.note, content=body.content
     )
+    log_event(log, "settings.saved", document=saved.document, version=saved.version, author=saved.author)
+    return _out(saved)
 
 
 @router.get("/{document}/versions", response_model=list[VersionMeta])
@@ -108,9 +112,9 @@ def get_version(document: str, version: int, request: Request) -> VersionOut:
 
 @router.post("/{document}/versions/{version}/restore", response_model=VersionOut, status_code=201)
 def restore(document: str, version: int, body: RestoreRequest, request: Request) -> VersionOut:
-    return _out(
-        _store(request).restore(check_document(document), version, base_version=body.base_version, author=body.author)
-    )
+    saved = _store(request).restore(check_document(document), version, base_version=body.base_version, author=body.author)
+    log_event(log, "settings.restored", document=saved.document, version=saved.version, restored=version, author=saved.author)
+    return _out(saved)
 
 
 @router.get("/{document}/diff", response_model=DiffOut)

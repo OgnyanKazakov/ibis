@@ -1,0 +1,21 @@
+# Spec-to-Backlog with Docker Compose. vLLM runs elsewhere: set VLLM_BASE_URL in backend/.env
+# (or point S2B_ENV_FILE at another env file).
+#   docker compose up -d --build      # build and start
+#   docker compose logs -f            # follow the logs
+#   docker compose down               # stop (the database volume is kept)
+name: spec2backlog
+
+services:
+  spec2backlog:
+    build: .
+    image: spec2backlog:local
+    env_file:
+      - ${S2B_ENV_FILE:-backend/.env}
+    ports:
+      - "${S2B_PORT:-8000}:8000"
+    volumes:
+      - s2b-data:/data
+    restart: unless-stopped
+
+volumes:
+  s2b-data:
