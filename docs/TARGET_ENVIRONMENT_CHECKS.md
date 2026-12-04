@@ -634,7 +634,6 @@ Restore `.env` afterwards and restart.
 **Steps:**
 ```bash
 cd <repo root>
-grep -E '^(FRONTEND_DIST_DIR|SEED_CONTENT_DIR|DATABASE_PATH)=.+' backend/.env && echo "REMOVE these three: the image sets them"
 docker compose up -d --build 2>&1 | tail -5 > "$EVID/D1-up.txt"
 sleep 30; docker compose ps > "$EVID/D1-ps.txt"                          # STATUS must show (healthy)
 curl -sS http://localhost:8000/api/health | tee "$EVID/D1-health.json"

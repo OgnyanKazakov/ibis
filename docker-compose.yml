@@ -11,6 +11,12 @@ services:
     image: spec2backlog:local
     env_file:
       - ${S2B_ENV_FILE:-backend/.env}
+    environment:
+      # Fixed by the image layout; these override anything in the env file, so a
+      # .env copied from .env.example (which sets DATABASE_PATH for local runs) works as-is.
+      FRONTEND_DIST_DIR: /app/frontend-dist
+      SEED_CONTENT_DIR: /app
+      DATABASE_PATH: /data/spec2backlog.db
     ports:
       - "${S2B_PORT:-8000}:8000"
     volumes:

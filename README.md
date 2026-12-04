@@ -7,6 +7,8 @@ An internal tool where a tech lead or architect pastes a PRD, reviews an LLM-pro
 
 > Status: milestone 3 (Jira). The backend turns a PRD into a draft backlog through the vLLM server, and creates an approved backlog in Jira Cloud or Data Center with dry-run and safe resume. The UI and Docker come in later milestones.
 
+**Setting up and starting the app** (Docker Compose, from source, or development mode, plus first-start Settings and troubleshooting): see [`docs/SETUP.md`](docs/SETUP.md).
+
 ## Backend: run and test
 
 Requires Python 3.12. The commands below use [uv](https://docs.astral.sh/uv/), which also downloads 3.12 if it's missing. Plain `python3.12 -m venv .venv && .venv/bin/pip install -e ".[dev]"` works too.
@@ -225,7 +227,7 @@ docker compose down                     # stop; the database volume is kept
   - It runs as a non-root user (UID 10001), keeps the SQLite database in the volume `spec2backlog_s2b-data` at `/data`, and has a health check on `/api/health`, which never contacts vLLM or Jira.
   - It contains the seed `prompts/` and `rules/`, and no `.env`, tests or `node_modules`.
   - The base images use major/minor tags. Pin digests if your registry policy requires it.
-- **`backend/.env` in the container:** the same keys as for a local run, except `FRONTEND_DIST_DIR`, `SEED_CONTENT_DIR` and `DATABASE_PATH`. The image sets those three, so leave them empty or unset. `VLLM_BASE_URL` must be reachable from the container, so use the vLLM box's host name, not `localhost`.
+- **`backend/.env` in the container:** the same file as for a local run. `docker-compose.yml` sets `FRONTEND_DIST_DIR`, `SEED_CONTENT_DIR` and `DATABASE_PATH` to the image's paths, which override the file, so a `.env` copied from `.env.example` works unchanged. `VLLM_BASE_URL` must be reachable from the container, so use the vLLM box's host name, not `localhost`.
 - **Port and env file:** `S2B_PORT=8080 docker compose up -d` publishes another port, and `S2B_ENV_FILE=path/to/file` uses another env file.
 - **Backups:** the volume holds drafts, run records (the local-ID → Jira-key mapping) and every Settings version. Back it up like any database file, for example `docker run --rm -v spec2backlog_s2b-data:/data -v "$PWD":/backup alpine tar czf /backup/s2b-data.tgz -C /data .`.
 
