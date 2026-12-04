@@ -51,10 +51,17 @@ export interface Backlog {
 
 // --- Proposal (proposal/service.py) ---------------------------------------------
 
+export interface ProposalVersions {
+  rules: number | null;
+  prompt: number | null;
+}
+
 export interface EpicsProposal {
   project_key: string;
   epics: EpicDraft[];
   open_questions: string[];
+  versions: ProposalVersions | null;
+  model: string | null;
 }
 
 export interface EpicFailure {
@@ -67,6 +74,8 @@ export interface EpicFailure {
 export interface TicketsProposal {
   backlog: Backlog;
   failures: EpicFailure[];
+  versions: ProposalVersions | null;
+  model: string | null;
 }
 
 // --- Jira (jira/plan.py, jira/runner.py, api/jira.py) ----------------------------
@@ -97,6 +106,7 @@ export interface Plan {
   steps: PlanStep[];
   skipped_links: SkippedLink[];
   issue_types: string[];
+  mapping_version: number | null;
 }
 
 export type ItemState = "planned" | "in_progress" | "created" | "failed" | "skipped";
@@ -122,6 +132,12 @@ export interface RunView {
   created_at: string;
   updated_at: string;
   draft_id: string | null;
+  /** The Jira mapping version the run is pinned to. */
+  mapping_version: number | null;
+  /** Every mapping version the run used, in order. */
+  mapping_versions: number[];
+  /** The active mapping version in Settings now. */
+  active_mapping_version: number | null;
   counts: Partial<Record<ItemState, number>>;
   items: RunItem[];
 }
@@ -149,6 +165,16 @@ export interface DraftRun {
   created_at: string;
 }
 
+export interface DraftProposal {
+  id: string;
+  pass: "epics" | "tickets";
+  epic_ids: string[];
+  rules_version: number | null;
+  prompt_version: number | null;
+  model: string | null;
+  created_at: string;
+}
+
 export interface Draft {
   id: string;
   title: string;
@@ -162,6 +188,8 @@ export interface Draft {
   created_at: string;
   updated_at: string;
   runs: DraftRun[];
+  /** Provenance of each proposal, newest first. */
+  proposals: DraftProposal[];
 }
 
 export type DraftSummary = Pick<Draft, "id" | "title" | "project_key" | "step" | "revision" | "updated_at">;
@@ -183,4 +211,52 @@ export interface DraftSave {
   extra_instructions: string | null;
   step: DraftStep;
   backlog: Backlog | null;
+}
+
+// --- Settings (api/settings.py, versions/) --------------------------------------
+
+export const SETTINGS_DOCUMENTS = ["rules", "prompt_epics", "prompt_tickets", "jira_mapping"] as const;
+export type SettingsDocument = (typeof SETTINGS_DOCUMENTS)[number];
+
+export const ISSUE_KINDS = ["Epic", "Story", "Task", "Spike", "Bug", "Sub-task"] as const;
+export type IssueKind = (typeof ISSUE_KINDS)[number];
+
+export interface JiraMapping {
+  issue_types: Record<IssueKind, string>;
+  story_points_field: string;
+  epic_link_field: string;
+  epic_name_field: string;
+  link_type: string;
+  default_labels: string[];
+}
+
+export type SettingsContent = string | JiraMapping;
+
+export interface ConfigVersionMeta {
+  document: SettingsDocument;
+  version: number;
+  author: string;
+  note: string | null;
+  created_at: string;
+}
+
+export interface ConfigVersion extends ConfigVersionMeta {
+  content: SettingsContent;
+}
+
+export interface DiffLine {
+  op: "equal" | "add" | "remove";
+  text: string;
+}
+
+export interface SettingsDiff {
+  document: SettingsDocument;
+  from_version: number;
+  to_version: number;
+  lines: DiffLine[];
+}
+
+export interface SettingsProblem {
+  field: string;
+  message: string;
 }

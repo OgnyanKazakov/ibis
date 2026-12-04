@@ -178,7 +178,7 @@ describe("validation mirrors the backend schema", () => {
 });
 
 test("from an epics proposal and counts", () => {
-  const b = fromEpicsProposal({ project_key: "EXP", epics: SAMPLE.epics.map(({ tickets: _, ...e }) => e), open_questions: ["q"] });
+  const b = fromEpicsProposal({ project_key: "EXP", epics: SAMPLE.epics.map(({ tickets: _, ...e }) => e), open_questions: ["q"], versions: null, model: null });
   expect(b.epics.every((e) => e.tickets.length === 0)).toBe(true);
   expect(counts(sample())).toEqual({ epics: 3, tickets: 6, subtasks: 2, dependencies: 5 });
 });

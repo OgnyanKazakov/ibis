@@ -96,3 +96,24 @@ tr.failed td, tr.in_progress td { background: var(--error-bg); }
 .unresolved { color: var(--danger); font-size: 13px; }
 progress { margin-left: 8px; vertical-align: middle; }
 @media (max-width: 640px) { .row { flex-direction: column; gap: 0; } .table-wrap { overflow-x: auto; } }
+
+.main-nav { display: flex; gap: 14px; }
+.main-nav a[aria-current="page"] { font-weight: 600; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin: 12px 0; flex-wrap: wrap; }
+.tabs a { padding: 6px 12px; border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; text-decoration: none; }
+.tabs a[aria-current="page"] { border-color: var(--border); background: var(--panel); color: var(--text); font-weight: 600; }
+textarea.mono, pre.version-content, pre.diff { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+.row.wrap { flex-wrap: wrap; }
+.row.wrap .field { min-width: 140px; }
+.mapping-form fieldset { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin: 10px 0; }
+.placeholder-help { border-left: 3px solid var(--accent); padding: 4px 10px; margin: 8px 0; font-size: 14px; }
+.placeholder-help ul { margin: 4px 0; }
+.active-version { font-size: 14px; }
+.history h4 { margin-top: 24px; }
+.actions-cell { display: flex; gap: 10px; flex-wrap: wrap; }
+pre.diff { padding: 0; overflow: auto; max-height: 480px; }
+.diff-line { padding: 0 8px; white-space: pre-wrap; }
+.diff-line.add { background: rgba(31, 122, 61, 0.15); }
+.diff-line.remove { background: rgba(180, 35, 24, 0.15); text-decoration: line-through; text-decoration-color: rgba(180, 35, 24, 0.5); }
+.diff-sign { display: inline-block; width: 1.2em; color: var(--muted); }
+.provenance { font-size: 13px; color: var(--muted); }

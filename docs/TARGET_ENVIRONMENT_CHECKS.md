@@ -7,7 +7,8 @@ These checks run **only on a machine that can reach the real vLLM server and a r
 - **Covers:**
   - M2 (vLLM), from `openspec/changes/archive/2026-12-01-add-backlog-proposal`
   - M3 (Jira), from `openspec/changes/archive/2026-12-01-add-jira-creation`
-  - M4a (UI), from `openspec/changes/add-review-ui`, only after that change is implemented
+  - M4a (UI), from `openspec/changes/archive/2026-12-01-add-review-ui`
+  - M4b (Settings), from `openspec/changes/add-settings-versioning`: the J-check mapping steps, the U3 resume choice, and U5
 
 ## Rules for whoever runs this
 
@@ -16,7 +17,8 @@ These checks run **only on a machine that can reach the real vLLM server and a r
 3. **Never change code to make a check pass.** Most failures are fixed by a setting. The "On failure" line of each check names which one. If a check needs a code change, record the exact error and evidence, and stop. The fix goes through OpenSpec on the development side.
 4. **Never paste secrets into evidence, screenshots, issues or commits.** Tokens live only in `backend/.env`. Before saving a screenshot, check that no token, password or personal data is visible.
 5. **Restart the backend after every `.env` change.** Settings are read once at startup.
-6. **Record every check** in the [results table](#results): result `PASS`, `FAIL` or `BLOCKED`, the date, who ran it, and the evidence file names. A check counts as `PASS` only when **every** item in its "Pass when" list holds.
+6. **The Jira mapping lives in Settings, not `.env`.** The `JIRA_ISSUE_TYPE_*`, `JIRA_*_FIELD` and `JIRA_LINK_TYPE` variables only create version 1 on the first start. After that, change the mapping with the `set_mapping` helper (see "J. Shared setup") or the Settings page. A mapping change needs **no restart**: it applies to the next dry-run or run. If the startup log warns that a `JIRA_*` variable "differs from the active Jira mapping", that is expected after such a change.
+7. **Record every check** in the [results table](#results): result `PASS`, `FAIL` or `BLOCKED`, the date, who ran it, and the evidence file names. A check counts as `PASS` only when **every** item in its "Pass when" list holds.
 
 ## Evidence
 
@@ -165,6 +167,35 @@ for i in $(seq 1 60); do cat tests/fixtures/sample_prd.md; done > "$EVID/V4-huge
 
 ## J. Jira (milestone 3)
 
+**Shared setup: the `set_mapping` helper.** Define it once in the shell you use for the J checks. It reads the active Jira mapping, changes the given values, and saves a new version as author "target-env check". Values are `path=value`: `issue_types.Spike=Task`, `story_points_field=customfield_10016` (empty to clear), `epic_link_field=…`, `epic_name_field=…`, `link_type=Blocks`, `default_labels=a,b`. It prints the new version number, or the backend's problems if the save is refused.
+
+```bash
+set_mapping() {
+  python3 - "$@" <<'PY'
+import json, sys, urllib.request, urllib.error
+url = "http://localhost:8000/api/settings/jira_mapping"
+active = json.load(urllib.request.urlopen(url))
+content = active["content"]
+for arg in sys.argv[1:]:
+    path, value = arg.split("=", 1)
+    if path == "default_labels":
+        value = [v.strip() for v in value.split(",") if v.strip()]
+    target, *rest = path.split(".")
+    if rest:
+        content[target][rest[0]] = value
+    else:
+        content[target] = value
+body = {"base_version": active["version"], "author": "target-env check", "note": " ".join(sys.argv[1:]), "content": content}
+request = urllib.request.Request(url, data=json.dumps(body).encode(), method="PUT", headers={"Content-Type": "application/json"})
+try:
+    print("mapping version", json.load(urllib.request.urlopen(request))["version"])
+except urllib.error.HTTPError as error:
+    print("REFUSED", error.code, error.read().decode())
+PY
+}
+curl -sS http://localhost:8000/api/settings/jira_mapping | python3 -m json.tool > "$EVID/J-mapping-v1.json"   # the seeded version
+```
+
 **Shared setup** for J4 onwards: a copy of the synthetic test backlog aimed at the test project. It has 3 epics, 6 tickets (Story, Task, Spike), 2 sub-tasks and 5 dependencies, one of which crosses epics.
 
 ```bash
@@ -214,15 +245,18 @@ curl -sS -u "$JIRA_EMAIL:$JIRA_API_TOKEN" "$JIRA_BASE_URL/rest/api/2/project/TES
 curl -sS -H "Authorization: Bearer $JIRA_PAT" "$JIRA_BASE_URL/rest/api/2/project/TEST" | python3 -c 'import json,sys;print([t["name"] for t in json.load(sys.stdin)["issueTypes"]])' | tee "$EVID/J2-issue-types.txt"
 ```
 
-**Then:** compare the list with `JIRA_ISSUE_TYPE_EPIC|STORY|TASK|SPIKE|BUG|SUBTASK` in `.env`, and set each one to the project's exact name, which is case-sensitive. Common differences:
-- Sub-task may be called `Subtask`.
-- There may be no Spike type. In that case set `JIRA_ISSUE_TYPE_SPIKE=Task`.
+**Then:** compare the list with the mapping's `issue_types` in `J-mapping-v1.json`, and set every name that differs to the project's exact name, which is case-sensitive. Common differences:
+- Sub-task may be called `Subtask`: `set_mapping 'issue_types.Sub-task=Subtask'`
+- There may be no Spike type: `set_mapping 'issue_types.Spike=Task'`
 
-Restart the backend.
+Several values can go in one call. No restart is needed. Then save the result:
+```bash
+curl -sS http://localhost:8000/api/settings/jira_mapping | python3 -m json.tool > "$EVID/J2-mapping.json"
+```
 
-**Pass when:** every `JIRA_ISSUE_TYPE_*` value appears in `J2-issue-types.txt`. Record the final values in the results notes.
+**Pass when:** every value under `issue_types` in `J2-mapping.json` appears in `J2-issue-types.txt`. Record the final names and the mapping version in the results notes. Also copy them into `.env` (`JIRA_ISSUE_TYPE_*`), so a fresh database would seed the same values.
 
-**Evidence:** `J2-issue-types.txt`.
+**Evidence:** `J2-issue-types.txt`, `J2-mapping.json`.
 
 ### J3. Custom field IDs
 
@@ -234,17 +268,20 @@ Restart the backend.
 curl -sS <auth> "$JIRA_BASE_URL/rest/api/2/field" | python3 -c 'import json,sys;[print(f["id"],"|",f["name"]) for f in json.load(sys.stdin) if any(k in f["name"].lower() for k in ("epic","story point"))]' | tee "$EVID/J3-fields.txt"
 ```
 
-**Then set in `.env`:**
+**Then set them in the mapping** with `set_mapping`, for example `set_mapping epic_link_field=customfield_10014 epic_name_field=customfield_10011`:
 - **Data Center:**
-  - `JIRA_EPIC_LINK_FIELD`: the ID of "Epic Link". Required.
-  - `JIRA_EPIC_NAME_FIELD`: the ID of "Epic Name". Required if the project's epic create screen requires Epic Name.
-- **Both flavors:** `JIRA_STORY_POINTS_FIELD` is the ID of "Story Points" or "Story point estimate", **only if** points should be written to Jira. Leave it empty otherwise.
+  - `epic_link_field`: the ID of "Epic Link". Required.
+  - `epic_name_field`: the ID of "Epic Name". Required if the project's epic create screen requires Epic Name.
+- **Both flavors:** `story_points_field` is the ID of "Story Points" or "Story point estimate", **only if** points should be written to Jira. Leave it empty otherwise.
 
-Restart the backend.
+A malformed ID is refused (the helper prints `REFUSED 422` and the problem). No restart is needed. Then save the result:
+```bash
+curl -sS http://localhost:8000/api/settings/jira_mapping | python3 -m json.tool > "$EVID/J3-mapping.json"
+```
 
-**Pass when:** every field the team decided to use has its ID set, and that ID is listed in `J3-fields.txt`. Record the IDs in the results notes.
+**Pass when:** every field the team decided to use has its ID in `J3-mapping.json`, and that ID is listed in `J3-fields.txt`. Record the IDs and the mapping version in the results notes. Also copy them into `.env` (`JIRA_*_FIELD`) for future seeding.
 
-**Evidence:** `J3-fields.txt`.
+**Evidence:** `J3-fields.txt`, `J3-mapping.json`.
 
 ### J4. Dry-run plan
 
@@ -259,6 +296,7 @@ python3 -c 'import json;p=json.load(open("'"$EVID"'/J4-plan.json"));print(len(p[
 **Pass when:**
 - There are 16 steps in the order given under "Expected plan order".
 - `issue_types` lists exactly the J2 names that are used.
+- `mapping_version` equals the version in `J3-mapping.json`.
 - `skipped_links` is empty.
 - No Jira request was made. The dry-run is offline: nothing new appears in project `TEST`.
 
@@ -291,8 +329,8 @@ python3 -c 'import json;r=json.load(open("'"$EVID"'/J5-run.json"));print(r["stat
 
   **Cloud:** check this one closely, because REST v2 wiki markup is converted to Cloud's format.
 - **Labels:** every issue has the run label. Tickets also keep their own labels from the backlog.
-- **Story points** are set on the tickets that have them only if `JIRA_STORY_POINTS_FIELD` is set; otherwise they are empty. E2-T2 has no estimate in any case.
-- **Data Center:** each epic's Epic Name equals its summary, if `JIRA_EPIC_NAME_FIELD` is set.
+- **Story points** are set on the tickets that have them only if the mapping's `story_points_field` is set; otherwise they are empty. E2-T2 has no estimate in any case.
+- **Data Center:** each epic's Epic Name equals its summary, if the mapping's `epic_name_field` is set.
 
 **Pass when:**
 - `status` is `completed` and `counts` shows 16 `created`.
@@ -323,40 +361,51 @@ The code sends a link body with `inwardIssue` = the blocker and `outwardIssue` =
 
 **On failure:**
 - **Directions reversed** (E3-T1 shows "is blocked by" E1-T1): record it with screenshots and **stop**. This needs a one-line code fix in `backend/src/spec2backlog/jira/plan.py` (`dependency_link_body`) plus the test changes, made through OpenSpec on the development side. Do not swap it here.
-- **Link type missing or named differently:** set `JIRA_LINK_TYPE` to the project's name for it, then run J5 again with a new run (it gets a new label).
+- **Link type missing or named differently:** `set_mapping link_type=<the project's name for it>`, then run J5 again with a new run (it gets a new label).
 
 **Evidence:** `J6-01-blocker-E3-T1.png`, `J6-02-dependent-E1-T1.png`.
 
-### J7. Preflight failure creates nothing
+### J7. Preflight failure creates nothing, then fix the mapping and resume
 
 **Depends on:** J4.
 
 **Steps:**
-1. In `.env`, set `JIRA_ISSUE_TYPE_SPIKE=NoSuchType`, then restart.
-2. Start a run:
+1. Break the mapping: `set_mapping 'issue_types.Spike=NoSuchType'`. No restart.
+2. Start a run, and note its `id`:
    ```bash
    curl -sS -X POST http://localhost:8000/api/jira/runs -H 'Content-Type: application/json' -d @"$EVID/J-request.json" | python3 -m json.tool > "$EVID/J7-run.json"
    ```
-3. Put back the J2 value, restart, and resume:
+3. Put back the J2 value (for example `set_mapping 'issue_types.Spike=Spike'`, or `=Task` if J2 mapped it so), then resume with a plain resume:
    ```bash
    curl -sS -X POST http://localhost:8000/api/jira/runs/<id>/resume | python3 -m json.tool > "$EVID/J7-resume.json"
    ```
 
 **Pass when:**
-- `J7-run.json` has status `failed_preflight`, and its error names `"NoSuchType"` and `JIRA_ISSUE_TYPE_SPIKE`.
+- `J7-run.json` has status `failed_preflight`, and its error names `"NoSuchType"` and "Settings → Jira mapping → Spike".
 - JQL for that run's label returns **0** issues before the resume.
-- After the resume: status `completed`, and JQL for that label returns exactly 11 issues.
+- After the resume: status `completed`, `mapping_versions` lists the broken version and then the fixed one (a run that created nothing always takes the current mapping), and JQL for that label returns exactly 11 issues.
 
 **Evidence:** `J7-run.json`, `J7-resume.json`, `J7-01-jql-after-resume.png`.
 
-### J8. Real mid-run failure and resume without duplicates (acceptance criterion 5)
+### J8. Real mid-run failure, the pinned mapping, and resume without duplicates (acceptance criterion 5)
 
 **Depends on:** J5.
 
+A run keeps the Jira mapping it started with. Fixing the mapping only applies to a half-finished run when the resume asks for it (`use_current_mapping`). This check proves both on a real Jira.
+
 **Steps:**
-1. In `.env`, set `JIRA_STORY_POINTS_FIELD=customfield_99999`, a field that does not exist, then restart. Jira will reject the first ticket that has points (E1-T1, step 4) after the 3 epics are created.
-2. Start a run and save it to `J8-run.json` (same curl as J5).
-3. Restore `JIRA_STORY_POINTS_FIELD` to its J3 value (or empty), restart, and resume the run, saving the result to `J8-resume.json`.
+1. `set_mapping story_points_field=customfield_99999`, a field that does not exist. Jira will reject the first ticket that has points (E1-T1, step 4) after the 3 epics are created.
+2. Start a run and save it to `J8-run.json` (same curl as J5). Note its `id`.
+3. Fix the mapping: `set_mapping story_points_field=<the J3 value, or empty>`.
+4. Resume **without** the opt-in, saving to `J8-resume-pinned.json`:
+   ```bash
+   curl -sS -X POST http://localhost:8000/api/jira/runs/<id>/resume | python3 -m json.tool > "$EVID/J8-resume-pinned.json"
+   ```
+5. Resume **with** the current mapping, saving to `J8-resume.json`:
+   ```bash
+   curl -sS -X POST http://localhost:8000/api/jira/runs/<id>/resume -H 'Content-Type: application/json' \
+     -d '{"use_current_mapping": true}' | python3 -m json.tool > "$EVID/J8-resume.json"
+   ```
 
 **Pass when:**
 - `J8-run.json`:
@@ -364,13 +413,15 @@ The code sends a link body with `inwardIssue` = the blocker and `outwardIssue` =
   - items 1–3 `created` with keys
   - item 4 (E1-T1) `failed`, with Jira's error naming `customfield_99999`
   - every later item `planned`
+- `J8-resume-pinned.json`: still `partial` with the same `customfield_99999` error, `mapping_version` unchanged, and `active_mapping_version` higher.
 - `J8-resume.json`:
   - status `completed`
+  - `mapping_versions` lists the broken version, then the fixed one
   - the epic keys are **the same** as in `J8-run.json`
 - JQL for this run's label returns exactly **11** issues. No summary appears twice, and each epic exists once.
 - The 5 links exist once each (spot-check E1-T1 as in J6).
 
-**Evidence:** `J8-run.json`, `J8-resume.json`, `J8-01-jql.png`.
+**Evidence:** `J8-run.json`, `J8-resume-pinned.json`, `J8-resume.json`, `J8-01-jql.png`.
 
 ### J9. Cleanup
 
@@ -484,23 +535,25 @@ Then open `http://localhost:8000/`, then `http://localhost:8000/drafts/does-not-
 
 **Steps:**
 1. On the U2 draft's Results step, check that steps 1–4 in the step bar are greyed out (the draft is locked). Click **Copy into a new draft**. The copy, titled "Copy of …", opens on **3. Review the tickets**.
-2. Set `JIRA_STORY_POINTS_FIELD=customfield_99999` and restart the backend, which also serves the UI. Reload the page.
+2. Click **Settings** in the header, open the **Jira mapping** tab, set **Story points field** to `customfield_99999`, fill **Your name**, and click **Save as version N**. No restart is needed. Note the version number in the "Saved as version N" message. Go back to the copied draft (browser Back, or **Spec-to-Backlog** → the draft).
 3. Click **Continue to dry-run**, then **Create N issues in TEST**, and accept. As soon as the Results step shows, **press F5**.
    → `U3-01-progress-after-reload.png`
 
    If the run ended before the reload, still reload, and write "finished before reload" in the notes. The check then only shows that the same run is shown again.
 4. When it ends, check the status reads "Stopped before the end. …" and the failed item shows Jira's error naming `customfield_99999`.
    → `U3-02-partial.png`
-5. Restore the setting, restart, reload the draft, and click **Resume**.
-   → `U3-03-completed.png`
+5. In **Settings → Jira mapping**, set **Story points field** back to the J3 value (or empty) and click **Save as version N**. Return to the draft's Results step and reload it. Check that it now shows both **Resume** and **Resume with current mapping (vN)**, where N is the version you just saved, and that the line "Jira mapping: v… " lists the version the run used.
+   → `U3-03-resume-choices.png`
+6. Click **Resume with current mapping (vN)**.
+   → `U3-04-completed.png`
 
 **Pass when:**
 - After the reload, **5. Results** reopens and shows the same run label as before the reload.
-- The `partial` run shows the error and offers **Resume**.
-- After the resume, the status is "Completed: every item was created.", and JQL for this run's label returns no duplicate summaries.
+- The `partial` run shows the error and offers **Resume**. After the mapping fix it also offers **Resume with current mapping (vN)**.
+- After that resume, the status is "Completed: every item was created.", the run lists both mapping versions, and JQL for this run's label returns no duplicate summaries.
 - Steps 1–4 stay greyed out while the draft has a run.
 
-**Evidence:** `U3-01` … `U3-03`.
+**Evidence:** `U3-01` … `U3-04`.
 
 ### U4. Errors shown in plain language
 
@@ -524,6 +577,31 @@ Restore `.env` afterwards and restart.
 
 **Evidence:** `U4-01` … `U4-03`.
 
+### U5. Settings: edit, refuse, conflict, diff, restore, and provenance
+
+**Depends on:** U1. The provenance step needs V3 as well.
+
+**Steps.** Use a second browser tab where noted.
+
+1. Click **Settings** in the header. Check the page opens on the **Breakdown rules** tab, the line "Active: version N by …" is shown, and the History table lists the versions (version 1 by `seed`).
+   → `U5-01-settings.png`
+2. In the **Breakdown rules** text, add a line `Stories are at most 5 points.`. Check **Save as version N+1** stays disabled until **Your name** is filled. Fill it, add a **Note (optional)**, and click **Save as version N+1**. Check the message "Saved as version N+1. It applies to the next proposal or run." and the new top row in History.
+   → `U5-02-saved.png`
+3. Open the **Tickets prompt** tab. Check the "Placeholders this prompt can use" box lists `{{rules}}`, `{{schema}}` and `{{epic}}` as *(required)*. Delete `{{epic}}` from the text and save. Check the page says "This version was not saved: fix these problems first." with "required placeholder {{epic}} is missing", and the text still holds your edit. Click **Discard changes**.
+   → `U5-03-refused.png`
+4. **Conflict:** open the **Breakdown rules** tab in a second browser tab. Save a change there. Back in the first tab, make a different change and save. Check the message "Someone saved a newer version (vM by …) since you opened this one." and click **Load the newer version (discard my edits)**. The text must now show the second tab's version.
+   → `U5-04-conflict.png`
+5. **Diff:** in History, click **Diff with previous** on the newest version. Check added lines are marked `+` (green) and removed lines `−` (red, struck through). Then click **Diff with active** on version 1.
+   → `U5-05-diff.png`
+6. **Restore:** click **Restore** on version 1 and accept the confirmation ("Make version 1 of the Breakdown rules active again? It becomes version K; nothing is deleted."). Check "Restored version 1 as version K.", the editor shows version 1's text, and the top History row has the note "Restored version 1".
+   → `U5-06-restored.png`
+7. **Provenance:** save one more rules version (any harmless change, for example a trailing line), so the active rules version is known. Then create a new draft, paste `backend/tests/fixtures/sample_prd.md`, propose epics and generate tickets. On **3. Review the tickets**, check the line "Generated with rules vK · epics prompt vE · tickets prompt vT · model <V1 model>" names the versions now active in Settings.
+   → `U5-07-provenance.png`
+
+**Pass when:** every check in steps 1–7 holds, and the console shows no errors throughout. Record the version numbers you created in the notes.
+
+**Evidence:** `U5-01` … `U5-07`.
+
 ---
 
 ## Results
@@ -538,8 +616,8 @@ Fill one row per check. Keep the notes short but exact: values set, errors seen,
 | V3 | NOT RUN | | | | time: ; retries: |
 | V4 | NOT RUN | | | | |
 | J1 | NOT RUN | | | | flavor: |
-| J2 | NOT RUN | | | | JIRA_ISSUE_TYPE_*= |
-| J3 | NOT RUN | | | | EPIC_LINK= ; EPIC_NAME= ; STORY_POINTS= |
+| J2 | NOT RUN | | | | issue_types= ; mapping version: |
+| J3 | NOT RUN | | | | epic_link_field= ; epic_name_field= ; story_points_field= ; mapping version: |
 | J4 | NOT RUN | | | | |
 | J5 | NOT RUN | | | | label: |
 | J6 | NOT RUN | | | | direction: |
@@ -550,6 +628,7 @@ Fill one row per check. Keep the notes short but exact: values set, errors seen,
 | U2 | NOT RUN | | | | label: ; total time: |
 | U3 | NOT RUN | | | | label: |
 | U4 | NOT RUN | | | | |
+| U5 | NOT RUN | | | | versions created: |
 
 ## Reporting back
 

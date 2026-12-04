@@ -19,6 +19,7 @@ from spec2backlog.config import Settings
 from spec2backlog.jira.flavors import flavor_for
 from spec2backlog.jira.render import epic_description, sanitize_label, subtask_description, ticket_description
 from spec2backlog.schema import Backlog
+from spec2backlog.versions.mapping import JiraMapping
 
 RUN_LABEL = "${RUN_LABEL}"
 _PLACEHOLDER = re.compile(r"\$\{([^{}]+)\}")
@@ -54,6 +55,7 @@ class Plan(BaseModel):
     steps: list[Step]
     skipped_links: list[SkippedLink]
     issue_types: list[str]  # Jira issue type names the backlog needs
+    mapping_version: int | None = None  # Settings version of the Jira mapping used (None: seed values)
 
 
 def dependency_link_body(link_type: str, blocker_key: str, dependent_key: str) -> dict[str, Any]:
@@ -62,9 +64,18 @@ def dependency_link_body(link_type: str, blocker_key: str, dependent_key: str) -
     return {"type": {"name": link_type}, "inwardIssue": {"key": blocker_key}, "outwardIssue": {"key": dependent_key}}
 
 
-def build_plan(backlog: Backlog, settings: Settings) -> Plan:
-    flavor = flavor_for(settings)
-    types = settings.jira_issue_types
+def labels_for(own: list[str], mapping: JiraMapping) -> list[str]:
+    """Item labels, then the mapping's default labels, then the run label; no duplicates."""
+    cleaned = [sanitize_label(label) for label in own if label.strip()]
+    return list(dict.fromkeys([*cleaned, *mapping.default_labels, RUN_LABEL]))
+
+
+def build_plan(
+    backlog: Backlog, settings: Settings, mapping: JiraMapping | None = None, mapping_version: int | None = None
+) -> Plan:
+    mapping = mapping or JiraMapping.from_settings(settings)
+    flavor = flavor_for(settings, mapping)
+    types = mapping.issue_types
     project = {"key": backlog.project_key}
     steps: list[Step] = []
     needed: list[str] = []
@@ -83,7 +94,7 @@ def build_plan(backlog: Backlog, settings: Settings) -> Plan:
             "issuetype": issue_type(types["Epic"]),
             "summary": epic.summary,
             "description": epic_description(epic, RUN_LABEL),
-            "labels": [RUN_LABEL],
+            "labels": labels_for([], mapping),
             **flavor.epic_fields(epic.summary),
         }
         add("epic", epic.local_id, "/rest/api/2/issue", {"fields": fields}, summary=epic.summary)
@@ -95,11 +106,11 @@ def build_plan(backlog: Backlog, settings: Settings) -> Plan:
                 "issuetype": issue_type(types[ticket.type]),
                 "summary": ticket.summary,
                 "description": ticket_description(ticket, RUN_LABEL),
-                "labels": [*(sanitize_label(lbl) for lbl in ticket.labels if lbl.strip()), RUN_LABEL],
+                "labels": labels_for(ticket.labels, mapping),
                 **flavor.ticket_parent_fields(key_ref(epic.local_id)),
             }
-            if settings.jira_story_points_field and ticket.estimate_points is not None:
-                fields[settings.jira_story_points_field] = ticket.estimate_points
+            if mapping.story_points_field and ticket.estimate_points is not None:
+                fields[mapping.story_points_field] = ticket.estimate_points
             add("ticket", ticket.local_id, "/rest/api/2/issue", {"fields": fields}, summary=ticket.summary)
 
     for epic in backlog.epics:
@@ -110,7 +121,7 @@ def build_plan(backlog: Backlog, settings: Settings) -> Plan:
                     "issuetype": issue_type(types["Sub-task"]),
                     "summary": subtask.summary,
                     "description": subtask_description(subtask, RUN_LABEL),
-                    "labels": [RUN_LABEL],
+                    "labels": labels_for([], mapping),
                     "parent": {"key": key_ref(ticket.local_id)},
                 }
                 add("subtask", subtask.local_id, "/rest/api/2/issue", {"fields": fields}, summary=subtask.summary)
@@ -125,7 +136,7 @@ def build_plan(backlog: Backlog, settings: Settings) -> Plan:
                 elif dep not in ticket_ids:
                     skipped.append(SkippedLink(local_id=ticket.local_id, depends_on=dep, reason="no such ticket in the backlog"))
                 else:
-                    body = dependency_link_body(settings.jira_link_type, key_ref(dep), key_ref(ticket.local_id))
+                    body = dependency_link_body(mapping.link_type, key_ref(dep), key_ref(ticket.local_id))
                     add("link", f"{ticket.local_id}>{dep}", "/rest/api/2/issueLink", body, blocker=dep, dependent=ticket.local_id)
 
     return Plan(
@@ -134,6 +145,7 @@ def build_plan(backlog: Backlog, settings: Settings) -> Plan:
         steps=steps,
         skipped_links=skipped,
         issue_types=needed,
+        mapping_version=mapping_version,
     )
 
 

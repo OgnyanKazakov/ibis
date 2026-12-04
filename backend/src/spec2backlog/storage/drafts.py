@@ -44,6 +44,17 @@ class DraftRun:
 
 
 @dataclass
+class DraftProposal:
+    id: str
+    pass_: str
+    epic_ids: list[str]
+    rules_version: int | None
+    prompt_version: int | None
+    model: str | None
+    created_at: str
+
+
+@dataclass
 class DraftRecord:
     id: str
     title: str
@@ -56,6 +67,7 @@ class DraftRecord:
     created_at: str
     updated_at: str
     runs: list[DraftRun] = field(default_factory=list)
+    proposals: list[DraftProposal] = field(default_factory=list)
 
 
 @dataclass
@@ -125,6 +137,9 @@ class DraftStore:
                 "SELECT id, status, created_at FROM runs WHERE draft_id = ? ORDER BY created_at DESC, rowid DESC",
                 (draft_id,),
             ).fetchall()
+            proposals = conn.execute(
+                "SELECT * FROM proposal_events WHERE draft_id = ? ORDER BY created_at DESC, rowid DESC", (draft_id,)
+            ).fetchall()
         return DraftRecord(
             id=row["id"],
             title=row["title"],
@@ -137,6 +152,18 @@ class DraftStore:
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             runs=[DraftRun(id=r["id"], status=r["status"], created_at=r["created_at"]) for r in runs],
+            proposals=[
+                DraftProposal(
+                    id=p["id"],
+                    pass_=p["pass"],
+                    epic_ids=json.loads(p["epic_ids_json"]),
+                    rules_version=p["rules_version"],
+                    prompt_version=p["prompt_version"],
+                    model=p["model"],
+                    created_at=p["created_at"],
+                )
+                for p in proposals
+            ],
         )
 
     def exists(self, draft_id: str) -> bool:

@@ -22,12 +22,17 @@ from spec2backlog.config import ConfigError, load_settings
 from spec2backlog.llm import FakeLLMClient, LLMClient, LLMValidationError, ModelUnavailableError, create_llm_client
 from spec2backlog.proposal.budget import ContextBudgetError
 from spec2backlog.proposal.service import ProposalInputError, ProposalService
-from spec2backlog.proposal.templates import FileTemplateSource, TemplateError
+from spec2backlog.proposal.templates import TemplateError
 from spec2backlog.schema import Backlog, Epic
+from spec2backlog.versions.seed import seed_config
+from spec2backlog.versions.source import StoredTemplateSource
+from spec2backlog.versions.store import ConfigStore
 
 
 async def _propose(service: ProposalService, spec: str, project: str, instructions: str | None) -> int:
     epics = await service.propose_epics(spec_text=spec, project_key=project, extra_instructions=instructions)
+    if epics.versions:
+        print(f"settings: rules v{epics.versions.rules}, epics prompt v{epics.versions.prompt}", file=sys.stderr)
     print(f"pass 1: {len(epics.epics)} epics", file=sys.stderr)
     draft = Backlog(
         project_key=project,
@@ -35,6 +40,8 @@ async def _propose(service: ProposalService, spec: str, project: str, instructio
         open_questions=epics.open_questions,
     )
     result = await service.propose_tickets(spec_text=spec, backlog=draft, extra_instructions=instructions)
+    if result.versions:
+        print(f"settings: tickets prompt v{result.versions.prompt}", file=sys.stderr)
     print(result.backlog.model_dump_json(indent=2))
     for failure in result.failures:
         print(f"epic {failure.epic_id} failed ({failure.kind}): {failure.message}", file=sys.stderr)
@@ -60,7 +67,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             settings = load_settings()
             llm = create_llm_client(settings)
-        service = ProposalService(llm, settings, FileTemplateSource())
+        # Same prompts and rules as the service: the active Settings versions in DATABASE_PATH.
+        config = ConfigStore(settings.database_path)
+        seed_config(config, settings)
+        service = ProposalService(llm, settings, StoredTemplateSource(config))
         return asyncio.run(_propose(service, spec, args.project, args.instructions))
     except (ConfigError, OSError, ProposalInputError, ContextBudgetError, TemplateError, ModelUnavailableError) as exc:
         print(f"error: {exc}", file=sys.stderr)

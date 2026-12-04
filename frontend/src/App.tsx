@@ -3,7 +3,8 @@ import { api } from "./api/client";
 import type { Health } from "./api/types";
 import { DraftList } from "./components/DraftList";
 import { DraftView } from "./components/DraftView";
-import { navigate, parseRoute, usePath } from "./router";
+import { SettingsPage } from "./components/SettingsPage";
+import { navigate, parseRoute, settingsPath, usePath } from "./router";
 
 interface AppInfo {
   /** null until loaded, or when the health check failed. */
@@ -34,6 +35,27 @@ export function App() {
         >
           <h1>Spec-to-Backlog</h1>
         </a>
+        <nav aria-label="Main" className="main-nav">
+          <a
+            href="/"
+            onClick={(e) => {
+              e.preventDefault();
+              navigate("/");
+            }}
+          >
+            Drafts
+          </a>
+          <a
+            href={settingsPath()}
+            aria-current={route.name === "settings" ? "page" : undefined}
+            onClick={(e) => {
+              e.preventDefault();
+              navigate(settingsPath());
+            }}
+          >
+            Settings
+          </a>
+        </nav>
         {health && (
           <span className="env">
             Model: {health.model ?? health.llm_provider} · Jira: {health.jira_flavor ?? "not configured"}
@@ -43,6 +65,7 @@ export function App() {
       <main>
         {route.name === "list" && <DraftList />}
         {route.name === "draft" && <DraftView key={route.id} id={route.id} />}
+        {route.name === "settings" && <SettingsPage document={route.document} />}
         {route.name === "notFound" && (
           <div className="notice error" role="alert">
             <strong>Page not found.</strong> <a href="/">Back to drafts</a>

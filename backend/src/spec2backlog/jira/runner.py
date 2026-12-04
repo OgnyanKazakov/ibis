@@ -9,6 +9,12 @@ Item states:
 - ``failed``: Jira rejected the request; resume retries it
 - ``skipped``: unresolvable dependency, never sent
 
+The Jira mapping (issue types, fields, link type) comes from Settings. A run
+records the version and a snapshot when it starts. Once it has created
+anything, it keeps using that snapshot, so a later mapping edit can't change a
+half-finished run. While it has created nothing (e.g. after a failed
+preflight) it takes the active mapping, so "fix the mapping, then resume" works.
+
 Start and resume either block until the run ends, or, with ``background``,
 return at once while a task executes the run; progress is then read with
 ``get``. Either way one lock per run serializes execution. In the background
@@ -19,6 +25,7 @@ arriving before the task starts is still rejected as busy.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import uuid
 from collections.abc import Callable
@@ -31,17 +38,12 @@ from spec2backlog.jira.errors import JiraError, JiraNotConfiguredError, JiraRequ
 from spec2backlog.jira.plan import Plan, Step, build_plan, substitute
 from spec2backlog.schema import Backlog
 from spec2backlog.storage.runs import ItemRecord, RunRecord, RunStore
+from spec2backlog.versions.mapping import SETTINGS_LABELS, JiraMapping
+
+MappingSource = Callable[[], tuple[int | None, JiraMapping]]
 
 log = logging.getLogger(__name__)
 
-_TYPE_SETTINGS = {
-    "Epic": "JIRA_ISSUE_TYPE_EPIC",
-    "Story": "JIRA_ISSUE_TYPE_STORY",
-    "Task": "JIRA_ISSUE_TYPE_TASK",
-    "Spike": "JIRA_ISSUE_TYPE_SPIKE",
-    "Bug": "JIRA_ISSUE_TYPE_BUG",
-    "Sub-task": "JIRA_ISSUE_TYPE_SUBTASK",
-}
 
 
 class RunNotFoundError(LookupError):
@@ -72,6 +74,9 @@ class RunView(BaseModel):
     created_at: str
     updated_at: str
     draft_id: str | None
+    mapping_version: int | None  # the Jira mapping version the run is pinned to
+    mapping_versions: list[int]  # every version it used, in order
+    active_mapping_version: int | None  # the active version in Settings now
     counts: dict[str, int]
     items: list[ItemView]
 
@@ -82,17 +87,21 @@ class JiraRunService:
         settings: Settings,
         store: RunStore,
         client_factory: Callable[[], JiraClient] | None = None,
+        mapping_source: MappingSource | None = None,
     ) -> None:
         self.settings = settings
         self.store = store
         self._client_factory = client_factory or (lambda: JiraClient(settings))
+        # The active Jira mapping and its Settings version. Without a store (tests, tools): the .env seed values.
+        self._mapping_source: MappingSource = mapping_source or (lambda: (None, JiraMapping.from_settings(settings)))
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task[None]] = set()
 
     # --- Public API --------------------------------------------------------
 
     def plan(self, backlog: Backlog) -> Plan:
-        return build_plan(backlog, self.settings)
+        version, mapping = self._mapping_source()
+        return build_plan(backlog, self.settings, mapping, version)
 
     async def list_projects(self) -> list[Project]:
         async with self._client_factory() as client:
@@ -105,7 +114,8 @@ class JiraRunService:
         missing = self.settings.jira_missing_settings()
         if missing:
             raise JiraNotConfiguredError(missing)
-        plan = build_plan(backlog, self.settings)
+        version, mapping = self._mapping_source()
+        plan = build_plan(backlog, self.settings, mapping, version)
         run_id = uuid.uuid4().hex
         n = len(plan.steps)
         items = [ItemRecord(s.ordinal, s.local_id, s.kind, "planned") for s in plan.steps] + [
@@ -120,12 +130,14 @@ class JiraRunService:
             backlog_json=backlog.model_dump_json(),
             items=items,
             draft_id=draft_id,
+            mapping_version=version,
+            mapping_json=mapping.model_dump_json(),
         )
         return await self._launch(run_id, background)
 
-    async def resume(self, run_id: str, *, background: bool = False) -> RunView:
+    async def resume(self, run_id: str, *, background: bool = False, use_current_mapping: bool = False) -> RunView:
         self._load(run_id)
-        return await self._launch(run_id, background)
+        return await self._launch(run_id, background, use_current_mapping)
 
     async def wait_idle(self) -> None:
         """Wait for every background run to finish (tests and shutdown)."""
@@ -140,46 +152,49 @@ class JiraRunService:
             raise RunNotFoundError(run_id)
         return run
 
-    async def _launch(self, run_id: str, background: bool) -> RunView:
+    async def _launch(self, run_id: str, background: bool, use_current_mapping: bool = False) -> RunView:
         lock = self._locks.setdefault(run_id, asyncio.Lock())
         if lock.locked():
             raise RunBusyError(f"Run {run_id} is already executing")
         await lock.acquire()  # free, so this completes without yielding: no race with another request
         if not background:
             try:
-                return await self._execute_locked(run_id)
+                return await self._execute_locked(run_id, use_current_mapping)
             finally:
                 lock.release()
-        task = asyncio.create_task(self._execute_in_background(run_id, lock), name=f"jira-run-{run_id}")
+        task = asyncio.create_task(
+            self._execute_in_background(run_id, lock, use_current_mapping), name=f"jira-run-{run_id}"
+        )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return self.get(run_id)
 
-    async def _execute_in_background(self, run_id: str, lock: asyncio.Lock) -> None:
+    async def _execute_in_background(self, run_id: str, lock: asyncio.Lock, use_current_mapping: bool) -> None:
         try:
-            await self._execute_locked(run_id)
+            await self._execute_locked(run_id, use_current_mapping)
         except Exception:  # the run record already says partial; nobody awaits this task
             log.exception("Background Jira run %s stopped unexpectedly", run_id)
         finally:
             lock.release()
 
-    async def _execute_locked(self, run_id: str) -> RunView:
+    async def _execute_locked(self, run_id: str, use_current_mapping: bool = False) -> RunView:
         run = self._load(run_id)
         if all(i.state in ("created", "skipped") for i in run.items):
             if run.status != "completed":
                 self.store.set_status(run_id, "completed")
             return self.get(run_id)
 
-        plan = build_plan(Backlog.model_validate_json(run.backlog_json), self.settings)
+        mapping, version = self._run_mapping(run, use_current_mapping)
+        plan = build_plan(Backlog.model_validate_json(run.backlog_json), self.settings, mapping, version)
         steps = {s.ordinal: s for s in plan.steps}
         self.store.set_status(run_id, "running")
         try:
             async with self._client_factory() as client:
-                problem = await self._preflight(client, plan)
+                problem = await self._preflight(client, plan, mapping)
                 if problem:
                     self.store.set_status(run_id, "failed_preflight", problem)
                     return self.get(run_id)
-                await self._run_items(client, run, steps)
+                await self._run_items(client, run, steps, mapping)
         except JiraError as exc:
             self.store.set_status(run_id, "partial", str(exc))
         except BaseException:
@@ -187,7 +202,16 @@ class JiraRunService:
             raise
         return self.get(run_id)
 
-    async def _preflight(self, client: JiraClient, plan: Plan) -> str | None:
+    def _run_mapping(self, run: RunRecord, use_current: bool = False) -> tuple[JiraMapping, int | None]:
+        """The run's pinned mapping once it has created anything, unless the TL asked for the
+        current one; otherwise the active mapping, which becomes the run's new pin."""
+        if not use_current and run.mapping_json and any(i.state == "created" for i in run.items):
+            return JiraMapping.model_validate_json(run.mapping_json), run.mapping_version
+        version, mapping = self._mapping_source()
+        self.store.set_mapping(run.id, version, mapping.model_dump_json())
+        return mapping, version
+
+    async def _preflight(self, client: JiraClient, plan: Plan, mapping: JiraMapping) -> str | None:
         try:
             available = await client.project_issue_types(plan.project_key)
         except JiraRequestError as exc:
@@ -197,14 +221,14 @@ class JiraRunService:
         problems = []
         for name in plan.issue_types:
             if name not in available:
-                settings = [env for kind, env in _TYPE_SETTINGS.items() if self.settings.jira_issue_types[kind] == name]
+                fields = [SETTINGS_LABELS[kind] for kind, mapped in mapping.issue_types.items() if mapped == name]
                 problems.append(
                     f'Project {plan.project_key} has no issue type "{name}" '
-                    f"(set {' / '.join(settings)}; available: {', '.join(available)})"
+                    f"(change {' / '.join(fields)}; available: {', '.join(available)})"
                 )
         return "; ".join(problems) or None
 
-    async def _run_items(self, client: JiraClient, run: RunRecord, steps: dict[int, Step]) -> None:
+    async def _run_items(self, client: JiraClient, run: RunRecord, steps: dict[int, Step], mapping: JiraMapping) -> None:
         keys = {i.local_id: i.jira_key for i in run.items if i.state == "created" and i.jira_key}
         recorded = set(keys.values())
         for item in run.items:
@@ -213,7 +237,7 @@ class JiraRunService:
             step = steps[item.ordinal]
 
             if item.state == "in_progress":  # outcome unknown: reconcile before any create
-                found, key = await self._reconcile(client, run, step, keys, recorded)
+                found, key = await self._reconcile(client, run, step, keys, recorded, mapping)
                 if found:
                     self.store.mark_item(run.id, item.ordinal, "created", jira_key=key)
                     if key:
@@ -245,13 +269,19 @@ class JiraRunService:
         self.store.set_status(run.id, "completed")
 
     async def _reconcile(
-        self, client: JiraClient, run: RunRecord, step: Step, keys: dict[str, str], recorded: set[str]
+        self,
+        client: JiraClient,
+        run: RunRecord,
+        step: Step,
+        keys: dict[str, str],
+        recorded: set[str],
+        mapping: JiraMapping,
     ) -> tuple[bool, str | None]:
         if step.kind == "link":
             assert step.blocker and step.dependent
             dependent, blocker = keys[step.dependent], keys[step.blocker]
             links = await client.issue_links(dependent)
-            exists = any(lk.type_name == self.settings.jira_link_type and lk.other_key == blocker for lk in links)
+            exists = any(lk.type_name == mapping.link_type and lk.other_key == blocker for lk in links)
             return exists, None
         for issue in await client.search_by_label(run.project_key, run.label):
             if issue.key not in recorded and issue.summary == step.summary:
@@ -276,5 +306,8 @@ class JiraRunService:
         return RunView(
             id=run.id, label=run.label, project_key=run.project_key, flavor=run.flavor, status=run.status,
             error=run.error, created_at=run.created_at, updated_at=run.updated_at, draft_id=run.draft_id,
+            mapping_version=run.mapping_version,
+            mapping_versions=json.loads(run.mapping_history) if run.mapping_history else [],
+            active_mapping_version=self._mapping_source()[0],
             counts=counts, items=items,
         )

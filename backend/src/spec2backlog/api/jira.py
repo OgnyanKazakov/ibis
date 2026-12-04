@@ -38,6 +38,9 @@ class StartRunRequest(BacklogRequest):
 
 class ResumeRequest(BaseModel):
     background: bool = False
+    use_current_mapping: bool = Field(
+        False, description="Re-pin the run to the active Jira mapping (e.g. after fixing it in Settings)."
+    )
 
 
 def _runs(request: Request) -> JiraRunService:
@@ -73,7 +76,9 @@ def get_run(run_id: str, request: Request) -> RunView:
 @router.post("/runs/{run_id}/resume", response_model=RunView)
 async def resume_run(run_id: str, request: Request, response: Response, body: ResumeRequest | None = None) -> RunView:
     background = body.background if body else False
-    view = await _runs(request).resume(run_id, background=background)
+    view = await _runs(request).resume(
+        run_id, background=background, use_current_mapping=body.use_current_mapping if body else False
+    )
     if background:
         response.status_code = 202
     return view

@@ -68,6 +68,30 @@ describe("describeError", () => {
     expect(describeError(apiError(409, { error: "run_busy" })).title).toBe("This Jira run is already executing.");
   });
 
+  test("settings errors", () => {
+    const invalid = describeError(
+      apiError(422, {
+        error: "invalid_settings",
+        problems: [
+          { field: "content", message: "required placeholder {{epic}} is missing" },
+          { field: "story_points_field", message: "must be empty or look like \"customfield_10016\"" },
+        ],
+      }),
+    );
+    expect(invalid.title).toBe("This version was not saved: fix these problems first.");
+    expect(invalid.list).toEqual([
+      "required placeholder {{epic}} is missing",
+      'story_points_field: must be empty or look like "customfield_10016"',
+    ]);
+    expect(describeError(apiError(409, { error: "settings_conflict" })).title).toBe(
+      "Someone saved a newer version since you opened this one.",
+    );
+    expect(describeError(apiError(413, { error: "settings_too_large", message: "200 KB" })).title).toBe(
+      "This version is too large to save.",
+    );
+    expect(describeError(apiError(404, { error: "unknown_document" })).title).toBe("There is no such settings page.");
+  });
+
   test("404s, 500, unknown status, network and non-API errors", () => {
     expect(describeError(apiError(404, { error: "draft_not_found" })).title).toContain("does not exist");
     expect(describeError(apiError(500, { error: "prompt_template", message: "missing {{spec}}" }))).toEqual({

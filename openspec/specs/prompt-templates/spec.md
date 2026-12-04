@@ -6,16 +6,16 @@ Defines the prompt templates and breakdown-rule files that steer the model's pro
 
 ## Requirements
 
-### Requirement: Prompts are files, not code
-The system prompts for pass 1 and pass 2 SHALL be read from `prompts/epics.md` and `prompts/tickets.md`, and the breakdown rules from `rules/breakdown.md`, each time a proposal runs. Editing a file SHALL change the next proposal without a code change or restart.
+### Requirement: Prompts and rules come from the active version
+The system prompts for pass 1 and pass 2 and the breakdown rules SHALL be taken from the active versions of `prompt_epics`, `prompt_tickets` and `rules` each time a proposal runs. The files `prompts/epics.md`, `prompts/tickets.md` and `rules/breakdown.md` SHALL only seed version 1. Saving a new version SHALL change the next proposal without a code change or restart.
 
 #### Scenario: Edited rule takes effect
-- **WHEN** `rules/breakdown.md` is changed to say "Stories are at most 5 points" and an epic proposal is run
+- **WHEN** a rules version saying "Stories are at most 5 points" is saved and an epic proposal is run
 - **THEN** the prompt sent to the model contains "Stories are at most 5 points"
 
 #### Scenario: Missing prompt file
-- **WHEN** `prompts/tickets.md` does not exist and a ticket proposal is run
-- **THEN** the request fails with an error naming the missing file, and no model call is made
+- **WHEN** the service starts on an empty database and `prompts/tickets.md` does not exist
+- **THEN** startup fails with an error naming the missing file
 
 ### Requirement: Template placeholders
 Templates SHALL support the placeholders `{{rules}}`, `{{schema}}`, `{{extra_instructions}}` and, for pass 2, `{{epic}}` and `{{other_epics}}`. Every placeholder SHALL be filled before sending, and an unknown placeholder SHALL be an error. The spec text SHALL be sent as a separate user message, never pasted into the template.

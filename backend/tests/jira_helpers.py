@@ -48,6 +48,7 @@ class FakeJira:
     together) to a behaviour: an int status code, or "lost" (Jira creates the
     issue but the client sees a connection error).
 
+    ``reject_fields`` rejects (400) any issue that sets one of those fields.
     ``pause_before`` holds the n-th write until ``release`` is set, after
     setting ``paused``, so a test can look at a run while it is executing.
     """
@@ -62,6 +63,7 @@ class FakeJira:
         search_path: str = "/rest/api/2/search/jql",
         fail_on: dict[int, Any] | None = None,
         pause_before: int | None = None,
+        reject_fields: set[str] | None = None,
     ) -> None:
         self.base = base_url
         self.project = project
@@ -73,6 +75,7 @@ class FakeJira:
         self._counter = itertools.count(1)
         self._writes = 0
         self.pause_before = pause_before
+        self.reject_fields = set(reject_fields or ())  # like a field missing from the create screen
         self.paused = asyncio.Event()
         self.release = asyncio.Event()
         mock.get(f"{base_url}/rest/api/2/project").mock(side_effect=self._projects)
@@ -106,6 +109,12 @@ class FakeJira:
         await self._maybe_pause()
         body = json.loads(request.content)
         self.create_calls.append(("/rest/api/2/issue", body))
+        rejected = sorted(self.reject_fields & set(body["fields"]))
+        if rejected:
+            self._writes += 1
+            return httpx.Response(
+                400, json={"errors": {f: f"Field '{f}' cannot be set. It is not on the appropriate screen" for f in rejected}}
+            )
         outcome = self._write_outcome()
         if isinstance(outcome, int):
             return httpx.Response(outcome, json={"errors": {"summary": "Simulated failure"}})

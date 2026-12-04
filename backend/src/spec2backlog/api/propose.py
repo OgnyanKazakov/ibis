@@ -1,4 +1,5 @@
-"""Proposal endpoints. Stateless: the TL's edited draft travels in the request body.
+"""Proposal endpoints. The TL's edited draft travels in the request body; the only
+thing stored is a provenance record (Settings versions and model) per proposal.
 
 Status codes: 422 invalid input, 413 prompt exceeds the context window,
 502 the model failed (pass 1), 200 with ``failures`` for partial pass-2 results.
@@ -16,6 +17,8 @@ from spec2backlog.proposal.budget import ContextBudgetError
 from spec2backlog.proposal.service import EpicsProposal, ProposalInputError, ProposalService, TicketsProposal
 from spec2backlog.proposal.templates import TemplateError
 from spec2backlog.schema import Backlog
+from spec2backlog.storage.drafts import DraftNotFoundError, DraftStore
+from spec2backlog.storage.proposals import ProposalLog
 
 router = APIRouter(prefix="/api/propose", tags=["propose"])
 
@@ -24,6 +27,7 @@ class EpicsRequest(BaseModel):
     spec_text: str = Field(description="The pasted PRD, markdown or plain text.")
     project_key: str = Field(description="Target Jira project key.")
     extra_instructions: str | None = Field(None, description='Optional guidance, e.g. "mobile only".')
+    draft_id: str | None = Field(None, description="Record this proposal on the draft's history.")
 
 
 class TicketsRequest(BaseModel):
@@ -31,27 +35,58 @@ class TicketsRequest(BaseModel):
     backlog: Backlog = Field(description="The draft after the TL's edits; epics may already hold tickets.")
     extra_instructions: str | None = None
     epic_ids: list[str] | None = Field(None, description="Only (re)generate these epics; default all.")
+    draft_id: str | None = Field(None, description="Record this proposal on the draft's history.")
 
 
 def _service(request: Request) -> ProposalService:
     return request.app.state.proposals  # type: ignore[no-any-return]
 
 
+def _check_draft(request: Request, draft_id: str | None) -> None:
+    drafts: DraftStore = request.app.state.drafts
+    if draft_id is not None and not drafts.exists(draft_id):
+        raise DraftNotFoundError(draft_id)  # 404 before any model call
+
+
+def _log(request: Request) -> ProposalLog:
+    return request.app.state.proposal_log  # type: ignore[no-any-return]
+
+
 @router.post("/epics", response_model=EpicsProposal)
 async def propose_epics(body: EpicsRequest, request: Request) -> EpicsProposal:
-    return await _service(request).propose_epics(
+    _check_draft(request, body.draft_id)
+    result = await _service(request).propose_epics(
         spec_text=body.spec_text, project_key=body.project_key, extra_instructions=body.extra_instructions
     )
+    _log(request).record(
+        pass_="epics",
+        draft_id=body.draft_id,
+        epic_ids=[],
+        rules_version=result.versions.rules if result.versions else None,
+        prompt_version=result.versions.prompt if result.versions else None,
+        model=result.model,
+    )
+    return result
 
 
 @router.post("/tickets", response_model=TicketsProposal)
 async def propose_tickets(body: TicketsRequest, request: Request) -> TicketsProposal:
-    return await _service(request).propose_tickets(
+    _check_draft(request, body.draft_id)
+    result = await _service(request).propose_tickets(
         spec_text=body.spec_text,
         backlog=body.backlog,
         extra_instructions=body.extra_instructions,
         epic_ids=body.epic_ids,
     )
+    _log(request).record(
+        pass_="tickets",
+        draft_id=body.draft_id,
+        epic_ids=list(body.epic_ids) if body.epic_ids is not None else [e.local_id for e in body.backlog.epics],
+        rules_version=result.versions.rules if result.versions else None,
+        prompt_version=result.versions.prompt if result.versions else None,
+        model=result.model,
+    )
+    return result
 
 
 def install_error_handlers(app: FastAPI) -> None:

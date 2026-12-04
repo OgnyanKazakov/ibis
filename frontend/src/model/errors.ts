@@ -42,9 +42,17 @@ export function describeError(error: unknown): FriendlyError {
             `but the model's limit is ${num(body.limit)} tokens. Shorten the PRD or split it into separate drafts.`,
         };
       }
+      if (kind === "settings_too_large") return { title: "This version is too large to save.", detail: message };
       return { title: "This draft is too large to save.", detail: message ?? "Drafts are limited to 2 MB." };
 
     case 422: {
+      if (kind === "invalid_settings") {
+        const problems = Array.isArray(body.problems) ? (body.problems as { field?: string; message?: string }[]) : [];
+        return {
+          title: "This version was not saved: fix these problems first.",
+          list: problems.map((p) => (p.field && p.field !== "content" ? `${p.field}: ${p.message}` : String(p.message))),
+        };
+      }
       const detail = Array.isArray(body.detail) ? (body.detail as { loc?: unknown[]; msg?: string }[]) : null;
       if (detail) {
         return {
@@ -84,12 +92,15 @@ export function describeError(error: unknown): FriendlyError {
 
     case 409:
       if (kind === "draft_conflict") return { title: "This draft was changed elsewhere.", detail: message };
+      if (kind === "settings_conflict") return { title: "Someone saved a newer version since you opened this one.", detail: message };
       if (kind === "run_busy") return { title: "This Jira run is already executing.", detail: "Wait for it to finish." };
       return { title: "The request conflicts with the current state.", detail: message };
 
     case 404:
       if (kind === "draft_not_found") return { title: "This draft does not exist (it may have been deleted)." };
       if (kind === "run_not_found") return { title: "This Jira run does not exist." };
+      if (kind === "unknown_document") return { title: "There is no such settings page." };
+      if (kind === "version_not_found") return { title: "That version does not exist.", detail: message };
       return { title: "Not found.", detail: message };
 
     case 500:

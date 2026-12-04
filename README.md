@@ -33,6 +33,8 @@ React + Vite + TypeScript in [`frontend/`](frontend/). Requires Node 20+ and npm
 
 The flow: **Spec** (paste the PRD, choose the Jira project) → **Epics** (edit, add, delete, reorder) → **Tickets** (edit epics, tickets and sub-tasks, move tickets between epics, set dependencies, regenerate or retry an epic) → **Dry-run** (the exact Jira requests) → **Results** (progress, links, Resume). Every edit autosaves to the draft, so a reload or a closed tab loses nothing. Once a run starts, the draft is locked; use **Copy into a new draft** to keep working.
 
+**Settings** (header link): one tab each for the breakdown rules, the epics prompt, the tickets prompt and the Jira mapping. Each tab edits the active version, needs **Your name** to save, and shows the history with **View**, **Diff with previous** / **Diff with active** and **Restore**. The prompt tabs list the placeholders the prompt can use. A save is live for the next proposal or run. The Tickets step shows which versions generated the backlog ("Generated with rules v4 · epics prompt v2 · tickets prompt v5 · model …"). On Results, a stopped run offers **Resume with current mapping (vN)** when the mapping changed since the run started; plain **Resume** keeps the run's own mapping. See [Settings](#settings-rules-prompts-and-jira-mapping) for the API.
+
 **Development** (two terminals; Vite forwards `/api` to the backend):
 
 ```bash
@@ -105,6 +107,45 @@ A draft keeps the TL's work between requests and page reloads: the pasted PRD, t
 - **Stale saves are refused.** `base_revision` must be the draft's current revision. Otherwise the response is `409` with `{"error": "draft_conflict", "current": <the newer draft>}`, so a second browser tab cannot silently overwrite the first.
 - Status codes: `404` unknown draft, `409` stale save, `413` request over 2 MB, `422` malformed body (for example a `backlog` that is not an object).
 
+## Settings: rules, prompts and Jira mapping
+
+Architects tune the tool without touching files or `.env`. There are four **documents**, each with its own version history in the SQLite database:
+
+| Document | Content | Used by |
+|---|---|---|
+| `rules` | Breakdown rules (text), injected as `{{rules}}` | both passes |
+| `prompt_epics` | System prompt for pass 1 | epic proposals |
+| `prompt_tickets` | System prompt for pass 2 | ticket proposals |
+| `jira_mapping` | Issue type names for Epic, Story, Task, Spike, Bug and Sub-task; `story_points_field`, `epic_link_field`, `epic_name_field` (empty or `customfield_<digits>`); `link_type`; `default_labels` (added to every created issue) | dry-run and Jira runs |
+
+- **The newest version is live.** A save applies to the next proposal or run, with no restart.
+- **Every save is a new version** with an author (free text, required) and an optional note. Versions are never edited or deleted. **Restore** makes an old version's content the newest version again.
+- **Stale saves are refused.** A save names the version it started from (`base_version`). If someone saved in between, the answer is `409` with the newer version.
+- **Bad content is refused** with `422` and a list of problems:
+  - a prompt with an unknown placeholder, or without its required ones (`{{rules}}` and `{{schema}}`; the tickets prompt also `{{epic}}`)
+  - empty rules
+  - a malformed field ID or an empty issue type name
+- **Seeding:** on the first start against a database, version 1 of each document is created by `seed` from `rules/breakdown.md`, `prompts/epics.md`, `prompts/tickets.md` and the `JIRA_ISSUE_TYPE_*`, `JIRA_STORY_POINTS_FIELD`, `JIRA_EPIC_LINK_FIELD`, `JIRA_EPIC_NAME_FIELD` and `JIRA_LINK_TYPE` variables. **After that, editing those files or variables changes nothing.** If one of those variables is set and differs from the active mapping, the service logs a warning at startup naming it and pointing to Settings.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/settings` | Each document's active version number, author, note and time |
+| `GET /api/settings/{document}` | The active version, with `content` |
+| `PUT /api/settings/{document}` `{"base_version", "author", "note"?, "content"}` | Save a new version (201). `content` is text, or an object for `jira_mapping`. |
+| `GET /api/settings/{document}/versions` | History, newest first (without content) |
+| `GET /api/settings/{document}/versions/{n}` | One version, with content |
+| `GET /api/settings/{document}/diff?from=a&to=b` | Line diff `[{"op": "equal"/"add"/"remove", "text"}]`; `to` defaults to the active version. The mapping is compared as formatted JSON, one field per line. |
+| `POST /api/settings/{document}/versions/{n}/restore` `{"base_version", "author"}` | Make version n's content the newest version (note "Restored version n") |
+
+Status codes: `404` unknown document or version, `409` stale save, `413` content over 200 KB, `422` invalid content.
+
+```bash
+# change the Spike issue type to Task, from the command line
+curl -s localhost:8000/api/settings/jira_mapping > mapping.json          # note "version"
+python3 -c 'import json;v=json.load(open("mapping.json"));c=v["content"];c["issue_types"]["Spike"]="Task";print(json.dumps({"base_version":v["version"],"author":"Dana","note":"No Spike type in our projects","content":c}))' \
+  | curl -s -X PUT localhost:8000/api/settings/jira_mapping -H 'Content-Type: application/json' -d @-
+```
+
 ## Creating the backlog in Jira
 
 Creation is deterministic code that runs only when the TL starts it. The model is never involved. All calls use Jira REST API v2 on both Cloud and Data Center.
@@ -115,18 +156,19 @@ Creation is deterministic code that runs only when the TL starts it. The model i
 | `POST /api/jira/plan` `{"backlog"}` | **Dry-run**: the exact ordered calls (method, path, body), computed offline. `${E1}` stands for keys not created yet, and `${RUN_LABEL}` for the run label. Unresolvable dependencies are listed under `skipped_links`. |
 | `POST /api/jira/runs` `{"backlog", "draft_id"?, "background"?}` | Start a run. By default it blocks and returns the result. `draft_id` records the draft it came from; an unknown draft is `404` before anything is sent to Jira. |
 | `GET /api/jira/runs/{id}` | Read a run |
-| `POST /api/jira/runs/{id}/resume` `{"background"?}` (body optional) | Continue a stopped run |
+| `POST /api/jira/runs/{id}/resume` `{"background"?, "use_current_mapping"?}` (body optional) | Continue a stopped run. By default it keeps the Jira mapping the run started with; `use_current_mapping` switches it to the active mapping (for example after fixing a field in Settings). |
 
 **What a run does:**
-1. **Preflight**, before any write: the project must exist and have every issue type the backlog uses. On Data Center, `JIRA_EPIC_LINK_FIELD` must also be set. A failure creates nothing and names the setting to fix (status `failed_preflight`).
-2. Create epics, then tickets (Cloud: `parent` = epic; DC: Epic Link field = epic, and epics also get `JIRA_EPIC_NAME_FIELD`), then sub-tasks (`parent` = ticket), then one `JIRA_LINK_TYPE` link per dependency ("dependency blocks dependent"). Issues are created one at a time.
-3. Every issue gets the run label `s2b-xxxxxxxx`, so the batch is easy to find in Jira. Each local ID → Jira key is saved to SQLite (`DATABASE_PATH`) as soon as it's created.
+1. **Preflight**, before any write: the project must exist and have every issue type the backlog uses. On Data Center, the mapping's Epic Link field must also be set. A failure creates nothing and names the Settings field to fix, for example "Settings → Jira mapping → Spike" (status `failed_preflight`).
+2. Create epics, then tickets (Cloud: `parent` = epic; DC: Epic Link field = epic, and epics also get the Epic Name field), then sub-tasks (`parent` = ticket), then one link of the mapping's link type per dependency ("dependency blocks dependent"). Issues are created one at a time. Issue types, fields, the link type and default labels all come from the active [Jira mapping](#settings-rules-prompts-and-jira-mapping).
+3. Every issue gets the mapping's default labels and the run label `s2b-xxxxxxxx`, so the batch is easy to find in Jira. The run records the mapping version it used (`mapping_version`, `mapping_versions`). Each local ID → Jira key is saved to SQLite (`DATABASE_PATH`) as soon as it's created.
 4. On the first failure the run **stops** with status `partial`. The result lists created items (with browse URLs), the failed item with Jira's error, and items not attempted (`planned`).
 
 **Resume** never creates duplicates:
 - Created items are skipped, and items Jira rejected are retried.
 - If a response was lost (the request went out but no answer came back), the item stays `in_progress`. Resume then searches the project for the run label and adopts the issue instead of creating it again. For links, it checks the issue's existing links.
 - Runs interrupted by a restart are resumable.
+- **The mapping:** once a run has created anything, Resume keeps the mapping it started with, so editing Settings can't change a half-finished run by accident. If the failure was caused by the mapping (for example a field that isn't on the create screen), fix it in Settings and resume with `use_current_mapping` ("Resume with current mapping" in the UI). A run that created nothing always takes the current mapping.
 - A second concurrent resume is rejected with `409`.
 
 **Background runs** (what the UI uses): with `"background": true`, start and resume answer `202` at once with the run as it stands (`pending`, or the previous status on resume) and execute after responding. Poll `GET /api/jira/runs/{id}` (the UI does so every second) until the status is no longer `pending` or `running`. Item states and `counts` show the progress. A second start or resume of the same run while it executes is `409`. Without the flag, runs block exactly as before, which is what the CLI and scripts use.
@@ -165,7 +207,7 @@ Every setting is listed with comments in [`.env.example`](.env.example). Environ
 | LLM | `LLM_PROVIDER` (`vllm`/`fake`), `VLLM_BASE_URL`, `VLLM_API_KEY`, `VLLM_MODEL`, `VLLM_MAX_CONTEXT_TOKENS`, `LLM_MAX_CONCURRENCY` |
 | Generation | `LLM_TEMPERATURE` (0.2), `LLM_MAX_OUTPUT_TOKENS` (8192, below the context window), `LLM_TIMEOUT_SECONDS` (180), `VLLM_ENABLE_THINKING` (false) |
 | Jira | `JIRA_FLAVOR` (`cloud`/`datacenter`), `JIRA_BASE_URL`, `JIRA_DEFAULT_PROJECT`, `JIRA_EMAIL` + `JIRA_API_TOKEN` (Cloud), `JIRA_PAT` (Data Center) |
-| Jira mapping | `JIRA_STORY_POINTS_FIELD`, `JIRA_EPIC_LINK_FIELD`, `JIRA_EPIC_NAME_FIELD` (DC), `JIRA_LINK_TYPE` (`Blocks`), `JIRA_ISSUE_TYPE_{EPIC,STORY,TASK,SPIKE,BUG,SUBTASK}` |
+| Jira mapping (**seed only**, see [Settings](#settings-rules-prompts-and-jira-mapping)) | `JIRA_STORY_POINTS_FIELD`, `JIRA_EPIC_LINK_FIELD`, `JIRA_EPIC_NAME_FIELD` (DC), `JIRA_LINK_TYPE` (`Blocks`), `JIRA_ISSUE_TYPE_{EPIC,STORY,TASK,SPIKE,BUG,SUBTASK}` |
 | Storage | `DATABASE_PATH` (`data/spec2backlog.db`, git-ignored): drafts and Jira runs |
 | UI | `FRONTEND_DIST_DIR`: folder of the built UI (must contain `index.html`); when set, the backend serves the UI. Leave empty in development. |
 
@@ -179,7 +221,7 @@ These values depend on our environment and are not yet confirmed. Each one is a 
 - `JIRA_EPIC_LINK_FIELD` and `JIRA_EPIC_NAME_FIELD` (Data Center), `JIRA_STORY_POINTS_FIELD`: custom field IDs.
 - `JIRA_LINK_TYPE` and link direction: we create "dependency blocks dependent". Verify it once against a real project.
 
-From milestone 4, the Jira mapping values and the files in `prompts/` and `rules/` only provide the **first version**. Architects then edit them in the Settings UI, where they are versioned.
+The Jira mapping values above, and the files in `prompts/` and `rules/`, only provide **version 1** of the Settings documents, created on the first start. After that, confirm or change them in **Settings** (or through `/api/settings`), not in `.env`. A mapping variable that differs from the active mapping triggers a startup warning.
 
 ### Checks on the real environment
 

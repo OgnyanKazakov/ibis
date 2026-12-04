@@ -2,6 +2,8 @@ import { useState } from "react";
 import { api } from "../api/client";
 import type { Backlog, Draft, Epic, EpicDraft, EpicFailure } from "../api/types";
 import { addEpic, deleteEpic, fieldDomId, moveEpic, updateEpic, validate } from "../model/backlog";
+import { localRecord } from "../model/provenance";
+import type { DraftHandle } from "../hooks/useDraft";
 import { confirmAction, ErrorNotice, ListField, OpenQuestions, ProblemList, problemKeys, SummaryField, TextField } from "./common";
 import type { StepProps } from "./DraftView";
 
@@ -39,9 +41,10 @@ export function EpicFields({
   );
 }
 
-/** Ask the backend for tickets for the given epics; returns the new backlog and failures. */
+/** Ask the backend for tickets for the given epics; records the proposal on the draft. */
 export async function generateTickets(
   draft: Draft,
+  handle: DraftHandle,
   backlog: Backlog,
   epicIds: string[],
 ): Promise<{ backlog: Backlog; failures: EpicFailure[] }> {
@@ -50,7 +53,9 @@ export async function generateTickets(
     backlog,
     extra_instructions: draft.extra_instructions || null,
     epic_ids: epicIds,
+    draft_id: draft.id,
   });
+  handle.merge((d) => ({ ...d, proposals: [localRecord("tickets", epicIds, result), ...d.proposals] }));
   return result;
 }
 
@@ -81,7 +86,7 @@ export function EpicsStep({ draft, handle, editBacklog, setFailures }: StepProps
     setBusy(true);
     setError(null);
     try {
-      const result = await generateTickets(draft, backlog, withoutTickets);
+      const result = await generateTickets(draft, handle, backlog, withoutTickets);
       handle.edit((d) => ({ ...d, backlog: result.backlog }));
       setFailures(result.failures);
       handle.goTo("tickets");

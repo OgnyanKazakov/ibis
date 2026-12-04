@@ -38,7 +38,7 @@ async def test_missing_spike_type_fails_before_any_create(tmp_path: Path) -> Non
     fake = FakeJira(respx.mock, CLOUD_URL, issue_types=("Epic", "Story", "Task", "Sub-task"))
     view = await service(cloud_settings(), tmp_path).start(SAMPLE)
     assert view.status == "failed_preflight"
-    assert '"Spike"' in (view.error or "") and "JIRA_ISSUE_TYPE_SPIKE" in (view.error or "")
+    assert '"Spike"' in (view.error or "") and "Settings → Jira mapping → Spike" in (view.error or "")
     assert fake.create_calls == []
 
 

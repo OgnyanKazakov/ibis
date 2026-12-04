@@ -1,8 +1,9 @@
 """Prompt templates and breakdown rules: loading, rendering and message building.
 
-Templates are read on every call, so edits apply to the next proposal without a
-restart. ``TemplateSource`` is the seam where M4 swaps the files for versioned
-content stored in SQLite.
+Each proposal request takes one ``snapshot()`` of the prompts and rules and uses
+it for every model call in that request. In the app the source is the active
+Settings versions (``versions.source.StoredTemplateSource``); ``FileTemplateSource``
+reads ``prompts/`` and ``rules/`` directly and serves tests, tools and seeding.
 
 Placeholders use ``{{name}}``. Rendering is a single pass, so values that
 themselves contain ``{{...}}`` are never expanded. The spec text is never put
@@ -14,6 +15,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -34,9 +36,33 @@ class TemplateError(Exception):
     """A prompt or rules file is missing or a template is malformed."""
 
 
-class TemplateSource(Protocol):
+class PromptTexts(Protocol):
+    """Anything that can hand out the prompt and rules texts."""
+
     def prompt(self, name: PromptName) -> str: ...
     def rules(self) -> str: ...
+
+
+@dataclass(frozen=True)
+class TemplateSnapshot:
+    """The prompts and rules for one proposal request, with their Settings versions (None for files)."""
+
+    rules_text: str
+    prompts: Mapping[str, str]
+    versions: Mapping[str, int] | None = None
+
+    def prompt(self, name: PromptName) -> str:
+        return self.prompts[name]
+
+    def rules(self) -> str:
+        return self.rules_text
+
+    def version_of(self, document: str) -> int | None:
+        return self.versions.get(document) if self.versions else None
+
+
+class TemplateSource(PromptTexts, Protocol):
+    def snapshot(self) -> TemplateSnapshot: ...
 
 
 class FileTemplateSource:
@@ -57,6 +83,9 @@ class FileTemplateSource:
 
     def rules(self) -> str:
         return self._read("rules/breakdown.md")
+
+    def snapshot(self) -> TemplateSnapshot:
+        return TemplateSnapshot(self.rules(), {"epics": self.prompt("epics"), "tickets": self.prompt("tickets")})
 
 
 def render(template: str, values: Mapping[str, str], *, source: str) -> str:
@@ -83,7 +112,7 @@ def _extra(extra_instructions: str | None) -> str:
 
 
 def build_epics_messages(
-    source: TemplateSource,
+    source: PromptTexts,
     *,
     spec_text: str,
     project_key: str,
@@ -110,7 +139,7 @@ def format_other_epics(epics: Sequence[BaseModel]) -> str:
 
 
 def build_tickets_messages(
-    source: TemplateSource,
+    source: PromptTexts,
     *,
     spec_text: str,
     project_key: str,

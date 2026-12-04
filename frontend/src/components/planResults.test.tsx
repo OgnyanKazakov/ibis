@@ -92,7 +92,7 @@ describe("Results step", () => {
     expect(screen.getAllByText(/Simulated failure/).length).toBeGreaterThan(0);
     await userEvent.click(screen.getByRole("button", { name: "Resume" }));
     expect(await screen.findByText("Completed: every item was created.")).toBeTruthy();
-    expect(fake.callsTo(`POST /api/jira/runs/${[...fake.runs.keys()][0]}/resume`)[0]!.body).toEqual({ background: true });
+    expect(fake.callsTo(`POST /api/jira/runs/${[...fake.runs.keys()][0]}/resume`)[0]!.body).toEqual({ background: true, use_current_mapping: false });
   });
 
   test("after a run the backlog is locked and can be copied into a new draft", async () => {

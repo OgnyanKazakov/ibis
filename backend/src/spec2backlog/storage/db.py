@@ -35,6 +35,26 @@ CREATE TABLE IF NOT EXISTS run_items (
     error TEXT,
     PRIMARY KEY (run_id, ordinal)
 );
+CREATE TABLE IF NOT EXISTS config_versions (
+    document TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    content_json TEXT NOT NULL,
+    author TEXT NOT NULL,
+    note TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (document, version)
+);
+CREATE TABLE IF NOT EXISTS proposal_events (
+    id TEXT PRIMARY KEY,
+    draft_id TEXT,
+    pass TEXT NOT NULL,
+    epic_ids_json TEXT NOT NULL,
+    rules_version INTEGER,
+    prompt_version INTEGER,
+    model TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS proposal_events_draft ON proposal_events(draft_id);
 CREATE TABLE IF NOT EXISTS drafts (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
@@ -72,7 +92,8 @@ def init_db(path: Path) -> Path:
     with connect(path) as conn:
         conn.executescript(SCHEMA)
         run_columns = {row["name"] for row in conn.execute("PRAGMA table_info(runs)")}
-        if "draft_id" not in run_columns:  # databases created by milestone 3
-            conn.execute("ALTER TABLE runs ADD COLUMN draft_id TEXT")
+        for column, kind in (("draft_id", "TEXT"), ("mapping_version", "INTEGER"), ("mapping_json", "TEXT"), ("mapping_history", "TEXT")):
+            if column not in run_columns:  # databases created by earlier milestones
+                conn.execute(f"ALTER TABLE runs ADD COLUMN {column} {kind}")
         conn.execute("CREATE INDEX IF NOT EXISTS runs_draft_id ON runs(draft_id)")
     return path

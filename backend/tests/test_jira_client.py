@@ -37,7 +37,7 @@ def test_parent_shapes() -> None:
 
 
 def test_dc_without_epic_link_field() -> None:
-    with pytest.raises(JiraNotConfiguredError, match="JIRA_EPIC_LINK_FIELD"):
+    with pytest.raises(JiraNotConfiguredError, match="Settings → Jira mapping → Epic Link field"):
         DataCenterFlavor("p").ticket_parent_fields("EXP-1")
 
 

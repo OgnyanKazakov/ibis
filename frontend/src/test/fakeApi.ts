@@ -6,18 +6,23 @@
 import sample from "../../../backend/tests/fixtures/sample_backlog.json";
 import type {
   Backlog,
+  ConfigVersion,
+  DiffLine,
   Draft,
   DraftCreate,
   DraftSave,
   Epic,
   EpicDraft,
   Health,
+  JiraMapping,
   Plan,
   PlanStep,
   Project,
   RunItem,
   RunStatus,
   RunView,
+  SettingsContent,
+  SettingsDocument,
   Ticket,
 } from "../api/types";
 
@@ -35,7 +40,7 @@ interface Reply {
 }
 
 interface FakeRun {
-  view: RunView;
+  view: Omit<RunView, "active_mapping_version">;
   /** Items advanced per GET while running. */
   perPoll: number;
 }
@@ -70,6 +75,14 @@ export class FakeApi {
   /** The run item ordinal that Jira rejects, once. */
   failAtOrdinal: number | null = null;
   private once = new Map<string, Reply[]>();
+  private lastQuery = "";
+  /** Settings documents: every version, oldest first. */
+  settings = new Map<SettingsDocument, ConfigVersion[]>(
+    (Object.entries(SEED_SETTINGS) as [SettingsDocument, SettingsContent][]).map(([document, content]) => [
+      document,
+      [{ document, version: 1, content, author: "seed", note: "Seeded", created_at: "2026-12-01T09:00:00Z" }],
+    ]),
+  );
 
   install(): this {
     globalThis.fetch = this.fetch;
@@ -103,6 +116,7 @@ export class FakeApi {
       created_at: now,
       updated_at: now,
       runs: [],
+      proposals: [],
       ...fields,
     };
     this.drafts.set(draft.id, clone(draft));
@@ -114,6 +128,7 @@ export class FakeApi {
     const method = (init?.method ?? "GET").toUpperCase();
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     this.calls.push({ method, path: url.pathname, body });
+    this.lastQuery = url.search.replace(/^\?/, "");
     const route = `${method} ${url.pathname}`;
     const queued = this.once.get(route)?.shift();
     const reply = queued ?? this.route(method, url.pathname, body);
@@ -136,7 +151,8 @@ export class FakeApi {
     if (method === "POST" && path === "/api/jira/plan") return this.planReply(body.backlog);
     if (method === "POST" && path === "/api/jira/runs") return this.startRun(body);
     if (key === "GET /api/jira/runs" && parts.length === 4) return this.getRun(parts[3]!);
-    if (key === "POST /api/jira/runs" && parts[4] === "resume") return this.resumeRun(parts[3]!);
+    if (key === "POST /api/jira/runs" && parts[4] === "resume") return this.resumeRun(parts[3]!, body);
+    if (parts[1] === "settings") return this.settingsRoute(method, parts.slice(2), path, body);
     if (method === "GET" && path === "/api/drafts") return this.listDrafts();
     if (method === "POST" && path === "/api/drafts") return this.createDraft(body);
     if (parts[1] === "drafts" && parts.length === 3) {
@@ -160,12 +176,41 @@ export class FakeApi {
 
   // --- Proposal -------------------------------------------------------------------
 
-  private proposeEpics(body: { project_key: string }): Reply {
+  private proposeEpics(body: { project_key: string; draft_id?: string | null }): Reply {
+    if (body.draft_id && !this.drafts.has(body.draft_id)) return this.noDraft(body.draft_id);
     const epics: EpicDraft[] = SAMPLE.epics.map(({ tickets: _t, ...draft }) => clone(draft));
-    return { status: 200, body: { project_key: body.project_key, epics, open_questions: clone(SAMPLE.open_questions) } };
+    const versions = { rules: this.active("rules").version, prompt: this.active("prompt_epics").version };
+    this.recordProposal(body.draft_id, "epics", [], versions);
+    return {
+      status: 200,
+      body: { project_key: body.project_key, epics, open_questions: clone(SAMPLE.open_questions), versions, model: "fake" },
+    };
   }
 
-  private proposeTickets(body: { backlog: Backlog; epic_ids?: string[] | null }): Reply {
+  private noDraft(id: string): Reply {
+    return { status: 404, body: { error: "draft_not_found", message: `No draft ${id}` } };
+  }
+
+  private recordProposal(
+    draftId: string | null | undefined,
+    pass: "epics" | "tickets",
+    epicIds: string[],
+    versions: { rules: number; prompt: number },
+  ): void {
+    const draft = draftId ? this.drafts.get(draftId) : undefined;
+    draft?.proposals.unshift({
+      id: newId("p"),
+      pass,
+      epic_ids: epicIds,
+      rules_version: versions.rules,
+      prompt_version: versions.prompt,
+      model: "fake",
+      created_at: stamp(),
+    });
+  }
+
+  private proposeTickets(body: { backlog: Backlog; epic_ids?: string[] | null; draft_id?: string | null }): Reply {
+    if (body.draft_id && !this.drafts.has(body.draft_id)) return this.noDraft(body.draft_id);
     const backlog = clone(body.backlog);
     const selected = new Set(body.epic_ids ?? backlog.epics.map((e) => e.local_id));
     const failures = [];
@@ -183,7 +228,9 @@ export class FakeApi {
       }
       epic.tickets = cannedTickets(epic, index);
     }
-    return { status: 200, body: { backlog, failures } };
+    const versions = { rules: this.active("rules").version, prompt: this.active("prompt_tickets").version };
+    this.recordProposal(body.draft_id, "tickets", [...selected], versions);
+    return { status: 200, body: { backlog, failures, versions, model: "fake" } };
   }
 
   // --- Plan -----------------------------------------------------------------------
@@ -191,7 +238,7 @@ export class FakeApi {
   private planReply(backlog: Backlog): Reply {
     const problems = validateLikeBackend(backlog);
     if (problems.length) return { status: 422, body: { detail: problems } };
-    return { status: 200, body: buildPlan(backlog) };
+    return { status: 200, body: { ...buildPlan(backlog), mapping_version: this.active("jira_mapping").version } };
   }
 
   // --- Runs -----------------------------------------------------------------------
@@ -201,6 +248,7 @@ export class FakeApi {
       return { status: 404, body: { error: "draft_not_found", message: `No draft ${body.draft_id}` } };
     }
     const plan = buildPlan(body.backlog);
+    const mappingVersion = this.active("jira_mapping").version;
     const items: RunItem[] = plan.steps.map((s) => ({
       ordinal: s.ordinal,
       local_id: s.local_id,
@@ -211,7 +259,7 @@ export class FakeApi {
       error: null,
     }));
     const now = stamp();
-    const view: RunView = {
+    const view: FakeRun["view"] = {
       id: newId("r"),
       label: `s2b-${newId("").padStart(8, "0")}`,
       project_key: body.backlog.project_key,
@@ -221,6 +269,8 @@ export class FakeApi {
       created_at: now,
       updated_at: now,
       draft_id: body.draft_id ?? null,
+      mapping_version: mappingVersion,
+      mapping_versions: [mappingVersion],
       counts: { planned: items.length },
       items,
     };
@@ -229,23 +279,32 @@ export class FakeApi {
       const draft = this.drafts.get(view.draft_id)!;
       draft.runs.unshift({ id: view.id, status: view.status, created_at: now });
     }
-    return { status: 202, body: clone(view) };
+    return { status: 202, body: this.runView(view) };
+  }
+
+  private runView(view: FakeRun["view"]): RunView {
+    return { ...clone(view), active_mapping_version: this.active("jira_mapping").version };
   }
 
   private getRun(id: string): Reply {
     const run = this.runs.get(id);
     if (!run) return { status: 404, body: { error: "run_not_found", message: `No run ${id}` } };
     this.advance(run);
-    return { status: 200, body: clone(run.view) };
+    return { status: 200, body: this.runView(run.view) };
   }
 
-  private resumeRun(id: string): Reply {
+  private resumeRun(id: string, body?: { use_current_mapping?: boolean }): Reply {
     const run = this.runs.get(id);
     if (!run) return { status: 404, body: { error: "run_not_found", message: `No run ${id}` } };
     if (run.view.status === "running") return { status: 409, body: { error: "run_busy", message: "busy" } };
+    if (body?.use_current_mapping) {
+      const current = this.active("jira_mapping").version;
+      run.view.mapping_version = current;
+      if (run.view.mapping_versions.at(-1) !== current) run.view.mapping_versions.push(current);
+    }
     for (const item of run.view.items) if (item.state === "failed") item.state = "planned";
     this.setStatus(run, run.view.items.every((i) => i.state === "created") ? "completed" : "pending", null);
-    return { status: 202, body: clone(run.view) };
+    return { status: 202, body: this.runView(run.view) };
   }
 
   /** Each poll moves a background run forward a few items, as a real run would. */
@@ -353,6 +412,81 @@ export class FakeApi {
     return clone(draft);
   }
 
+  // --- Settings ------------------------------------------------------------------
+
+  active(document: SettingsDocument): ConfigVersion {
+    return this.settings.get(document)!.at(-1)!;
+  }
+
+  /** Simulates another architect saving a version. */
+  saveSettingElsewhere(document: SettingsDocument, content: SettingsContent, author = "Someone else"): ConfigVersion {
+    const versions = this.settings.get(document)!;
+    const version = { document, version: versions.length + 1, content: clone(content), author, note: null, created_at: stamp() };
+    versions.push(version);
+    return clone(version);
+  }
+
+  private settingsRoute(method: string, rest: string[], path: string, body: any): Reply {
+    if (rest.length === 0 && method === "GET") {
+      return { status: 200, body: [...this.settings.keys()].map((d) => withoutContent(this.active(d))) };
+    }
+    const document = rest[0] as SettingsDocument;
+    const versions = this.settings.get(document);
+    if (!versions) return { status: 404, body: { error: "unknown_document", message: `No settings document ${document}` } };
+    if (rest.length === 1 && method === "GET") return { status: 200, body: clone(this.active(document)) };
+    if (rest.length === 1 && method === "PUT") return this.saveSetting(document, body);
+    if (rest[1] === "versions" && rest.length === 2) return { status: 200, body: [...versions].reverse().map(withoutContent) };
+    const n = Number(rest[2]);
+    const found = versions.find((v) => v.version === n);
+    if (rest[1] === "versions" && rest.length === 3 && method === "GET") {
+      return found ? { status: 200, body: clone(found) } : { status: 404, body: { error: "version_not_found", message: `no version ${n}` } };
+    }
+    if (rest[1] === "versions" && rest[3] === "restore" && method === "POST") {
+      if (!found) return { status: 404, body: { error: "version_not_found", message: `no version ${n}` } };
+      return this.saveSetting(document, { ...body, content: found.content, note: `Restored version ${n}` });
+    }
+    if (rest[1] === "diff") {
+      const params = new URL(path.includes("?") ? path : `${path}?${this.lastQuery}`, "http://ui.test").searchParams;
+      const from = versions.find((v) => v.version === Number(params.get("from")));
+      const toNumber = params.get("to") ? Number(params.get("to")) : this.active(document).version;
+      const to = versions.find((v) => v.version === toNumber);
+      if (!from || !to) return { status: 404, body: { error: "version_not_found", message: "no such version" } };
+      return {
+        status: 200,
+        body: { document, from_version: from.version, to_version: to.version, lines: lineDiff(asText(from.content), asText(to.content)) },
+      };
+    }
+    return { status: 404, body: { detail: "Not Found" } };
+  }
+
+  private saveSetting(document: SettingsDocument, body: { base_version: number; author: string; note?: string | null; content: SettingsContent }): Reply {
+    const problems = validateSetting(document, body.content);
+    if (!body.author?.trim()) problems.unshift({ field: "author", message: "an author name is required" });
+    if (problems.length) {
+      return {
+        status: 422,
+        body: { error: "invalid_settings", message: problems.map((p) => `${p.field}: ${p.message}`).join("; "), problems },
+      };
+    }
+    if (body.base_version !== this.active(document).version) {
+      return {
+        status: 409,
+        body: { error: "settings_conflict", message: "Someone saved a newer version since you loaded this one.", current: clone(this.active(document)) },
+      };
+    }
+    const versions = this.settings.get(document)!;
+    const version: ConfigVersion = {
+      document,
+      version: versions.length + 1,
+      content: clone(body.content),
+      author: body.author.trim(),
+      note: body.note?.trim() || null,
+      created_at: stamp(),
+    };
+    versions.push(version);
+    return { status: 201, body: clone(version) };
+  }
+
   private deleteDraft(id: string): Reply {
     if (!this.drafts.delete(id)) return { status: 404, body: { error: "draft_not_found", message: `No draft ${id}` } };
     return { status: 204 };
@@ -442,5 +576,84 @@ export function buildPlan(backlog: Backlog): Plan {
         body: { type: { name: "Blocks" }, inwardIssue: { key: `\${${dep}}` }, outwardIssue: { key: `\${${t.local_id}}` } },
       });
     }
-  return { project_key: backlog.project_key, flavor: "cloud", steps, skipped_links: skipped, issue_types: [...types] };
+  return { project_key: backlog.project_key, flavor: "cloud", steps, skipped_links: skipped, issue_types: [...types], mapping_version: null };
+}
+
+// --- Settings helpers ------------------------------------------------------------------
+
+export const SEED_MAPPING: JiraMapping = {
+  issue_types: { Epic: "Epic", Story: "Story", Task: "Task", Spike: "Spike", Bug: "Bug", "Sub-task": "Sub-task" },
+  story_points_field: "",
+  epic_link_field: "",
+  epic_name_field: "",
+  link_type: "Blocks",
+  default_labels: [],
+};
+
+export const SEED_SETTINGS: Record<SettingsDocument, SettingsContent> = {
+  rules: "Stories are at most 8 points.\nTechnical work is a Task.\nUnknowns are a Spike.",
+  prompt_epics: "Split the PRD into epics.\n\n{{rules}}\n\n{{schema}}\n\nExtra: {{extra_instructions}}",
+  prompt_tickets: "Propose tickets for one epic.\n\n{{rules}}\n\n{{schema}}\n\nEpic: {{epic}}\nOther epics: {{other_epics}}",
+  jira_mapping: SEED_MAPPING,
+};
+
+const withoutContent = ({ content: _c, ...meta }: ConfigVersion) => clone(meta);
+const asText = (content: SettingsContent) => (typeof content === "string" ? content : JSON.stringify(content, null, 2));
+
+const PLACEHOLDERS: Record<string, Record<string, boolean>> = {
+  prompt_epics: { rules: true, schema: true, extra_instructions: false },
+  prompt_tickets: { rules: true, schema: true, extra_instructions: false, epic: true, other_epics: false },
+};
+
+function validateSetting(document: SettingsDocument, content: SettingsContent): { field: string; message: string }[] {
+  if (document === "jira_mapping") {
+    const m = content as JiraMapping;
+    const problems = [];
+    for (const field of ["story_points_field", "epic_link_field", "epic_name_field"] as const) {
+      if (m[field] && !/^customfield_\d+$/.test(m[field])) problems.push({ field, message: 'must be empty or look like "customfield_10016"' });
+    }
+    if (!m.link_type.trim()) problems.push({ field: "link_type", message: "must not be empty" });
+    for (const [kind, name] of Object.entries(m.issue_types)) {
+      if (!name.trim()) problems.push({ field: `issue_types.${kind}`, message: "must not be empty" });
+    }
+    return problems;
+  }
+  const text = content as string;
+  if (document === "rules") return text.trim() ? [] : [{ field: "content", message: "the breakdown rules must not be empty" }];
+  const allowed = PLACEHOLDERS[document]!;
+  const used = new Set([...text.matchAll(/\{\{\s*([A-Za-z_]\w*)\s*\}\}/g)].map((m) => m[1]!));
+  const problems = [...used]
+    .filter((name) => !(name in allowed))
+    .map((name) => ({ field: "content", message: `unknown placeholder(s): ${name}` }));
+  for (const [name, required] of Object.entries(allowed)) {
+    if (required && !used.has(name)) problems.push({ field: "content", message: `required placeholder {{${name}}} is missing` });
+  }
+  return problems;
+}
+
+/** A small LCS line diff, like the backend's difflib output (removes before adds). */
+export function lineDiff(before: string, after: string): DiffLine[] {
+  const a = before.split("\n");
+  const b = after.split("\n");
+  const lcs: number[][] = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--)
+    for (let j = b.length - 1; j >= 0; j--)
+      lcs[i]![j] = a[i] === b[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
+  const out: DiffLine[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      out.push({ op: "equal", text: a[i]! });
+      i++;
+      j++;
+    } else if (j < b.length && (i === a.length || lcs[i]![j + 1]! >= lcs[i + 1]![j]!)) {
+      out.push({ op: "add", text: b[j]! });
+      j++;
+    } else {
+      out.push({ op: "remove", text: a[i]! });
+      i++;
+    }
+  }
+  return out;
 }

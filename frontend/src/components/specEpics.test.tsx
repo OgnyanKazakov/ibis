@@ -39,6 +39,7 @@ describe("Spec step", () => {
       spec_text: "# Expense receipts\nBody",
       project_key: "EXP",
       extra_instructions: "mobile only",
+      draft_id: draft.id,
     });
     expect(screen.getAllByRole("group", { name: /^Epic E\d$/ })).toHaveLength(3);
     expect(screen.getByRole("heading", { name: "Open questions (3)" })).toBeTruthy();

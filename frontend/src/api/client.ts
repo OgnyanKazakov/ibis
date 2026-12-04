@@ -4,6 +4,8 @@
 
 import type {
   Backlog,
+  ConfigVersion,
+  ConfigVersionMeta,
   Draft,
   DraftCreate,
   DraftSave,
@@ -13,6 +15,9 @@ import type {
   Plan,
   Project,
   RunView,
+  SettingsContent,
+  SettingsDiff,
+  SettingsDocument,
   TicketsProposal,
 } from "./types";
 
@@ -65,13 +70,14 @@ export const api = {
   health: () => request<Health>(json.get, "/api/health"),
 
   // Proposal
-  proposeEpics: (body: { spec_text: string; project_key: string; extra_instructions?: string | null }) =>
+  proposeEpics: (body: { spec_text: string; project_key: string; extra_instructions?: string | null; draft_id?: string | null }) =>
     request<EpicsProposal>(json.post, "/api/propose/epics", body),
   proposeTickets: (body: {
     spec_text: string;
     backlog: Backlog;
     extra_instructions?: string | null;
     epic_ids?: string[] | null;
+    draft_id?: string | null;
   }) => request<TicketsProposal>(json.post, "/api/propose/tickets", body),
 
   // Jira
@@ -80,8 +86,11 @@ export const api = {
   startRun: (backlog: Backlog, draftId: string | null) =>
     request<RunView>(json.post, "/api/jira/runs", { backlog, draft_id: draftId, background: true }),
   getRun: (id: string) => request<RunView>(json.get, `/api/jira/runs/${encodeURIComponent(id)}`),
-  resumeRun: (id: string) =>
-    request<RunView>(json.post, `/api/jira/runs/${encodeURIComponent(id)}/resume`, { background: true }),
+  resumeRun: (id: string, useCurrentMapping = false) =>
+    request<RunView>(json.post, `/api/jira/runs/${encodeURIComponent(id)}/resume`, {
+      background: true,
+      use_current_mapping: useCurrentMapping,
+    }),
 
   // Drafts
   listDrafts: () => request<DraftSummary[]>(json.get, "/api/drafts"),
@@ -89,6 +98,19 @@ export const api = {
   createDraft: (body: DraftCreate) => request<Draft>(json.post, "/api/drafts", body),
   saveDraft: (id: string, body: DraftSave) => request<Draft>(json.put, `/api/drafts/${encodeURIComponent(id)}`, body),
   deleteDraft: (id: string) => request<null>(json.del, `/api/drafts/${encodeURIComponent(id)}`),
+
+  // Settings
+  settings: () => request<ConfigVersionMeta[]>(json.get, "/api/settings"),
+  setting: (doc: SettingsDocument) => request<ConfigVersion>(json.get, `/api/settings/${doc}`),
+  saveSetting: (doc: SettingsDocument, body: { base_version: number; author: string; note?: string | null; content: SettingsContent }) =>
+    request<ConfigVersion>(json.put, `/api/settings/${doc}`, body),
+  settingHistory: (doc: SettingsDocument) => request<ConfigVersionMeta[]>(json.get, `/api/settings/${doc}/versions`),
+  settingVersion: (doc: SettingsDocument, version: number) =>
+    request<ConfigVersion>(json.get, `/api/settings/${doc}/versions/${version}`),
+  settingDiff: (doc: SettingsDocument, from: number, to?: number) =>
+    request<SettingsDiff>(json.get, `/api/settings/${doc}/diff?from=${from}${to === undefined ? "" : `&to=${to}`}`),
+  restoreSetting: (doc: SettingsDocument, version: number, body: { base_version: number; author: string }) =>
+    request<ConfigVersion>(json.post, `/api/settings/${doc}/versions/${version}/restore`, body),
 };
 
 export type Api = typeof api;

@@ -40,6 +40,16 @@ class DraftRunOut(BaseModel):
     created_at: str
 
 
+class DraftProposalOut(BaseModel):
+    id: str
+    pass_: str = Field(serialization_alias="pass", validation_alias="pass_")
+    epic_ids: list[str]
+    rules_version: int | None
+    prompt_version: int | None
+    model: str | None
+    created_at: str
+
+
 class DraftOut(BaseModel):
     id: str
     title: str
@@ -52,6 +62,7 @@ class DraftOut(BaseModel):
     created_at: str
     updated_at: str
     runs: list[DraftRunOut]
+    proposals: list[DraftProposalOut] = Field(description="Provenance of each proposal, newest first.")
 
 
 class DraftSummaryOut(BaseModel):
@@ -128,7 +139,7 @@ def install_draft_error_handlers(app: FastAPI) -> None:
             content={
                 "error": "draft_conflict",
                 "message": "The draft was changed elsewhere since you loaded it.",
-                "current": _out(exc.current).model_dump(mode="json"),
+                "current": _out(exc.current).model_dump(mode="json", by_alias=True),
             },
         )
 

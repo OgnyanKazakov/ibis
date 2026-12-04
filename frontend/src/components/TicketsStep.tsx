@@ -19,6 +19,7 @@ import {
 import { confirmAction, ErrorNotice, ListField, OpenQuestions, ProblemList, problemKeys, SummaryField, TextField } from "./common";
 import type { StepProps } from "./DraftView";
 import { EpicFields, generateTickets } from "./EpicsStep";
+import { provenanceText } from "../model/provenance";
 
 type Edit = (change: (backlog: Backlog) => Backlog) => void;
 
@@ -224,7 +225,7 @@ export function TicketsStep({ draft, handle, editBacklog, failures, setFailures 
     setBusy(epic.local_id);
     setError(null);
     try {
-      const result = await generateTickets(draft, backlog, [epic.local_id]);
+      const result = await generateTickets(draft, handle, backlog, [epic.local_id]);
       handle.edit((d) => ({ ...d, backlog: result.backlog }));
       setFailures([...failures.filter((f) => f.epic_id !== epic.local_id), ...result.failures]);
     } catch (e) {
@@ -237,6 +238,11 @@ export function TicketsStep({ draft, handle, editBacklog, failures, setFailures 
   return (
     <section>
       <h3>3. Review the tickets</h3>
+      {provenanceText(draft.proposals) && (
+        <p className="provenance" aria-label="Generated with">
+          {provenanceText(draft.proposals)}
+        </p>
+      )}
       <OpenQuestions questions={backlog.open_questions} />
       {notice && (
         <p className="notice info" role="status">

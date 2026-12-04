@@ -73,7 +73,7 @@ def test_dc_epic_link_and_epic_name() -> None:
 
 
 def test_dc_without_epic_link_field_fails_plan() -> None:
-    with pytest.raises(JiraNotConfiguredError, match="JIRA_EPIC_LINK_FIELD"):
+    with pytest.raises(JiraNotConfiguredError, match="Settings → Jira mapping → Epic Link field"):
         build_plan(SAMPLE, dc_settings(jira_epic_link_field=None))
 
 
@@ -94,8 +94,10 @@ def test_story_points_only_when_configured() -> None:
     sample_ticket = lambda s: next(st for st in build_plan(SAMPLE, s).steps if st.local_id == "E1-T1").body["fields"]  # noqa: E731
     assert "customfield_10016" not in sample_ticket(cloud_settings())
     assert sample_ticket(cloud_settings(jira_story_points_field="customfield_10016"))["customfield_10016"] == 5
-    null_estimate = next(st for st in build_plan(SAMPLE, cloud_settings(jira_story_points_field="cf")).steps if st.local_id == "E2-T2")
-    assert "cf" not in null_estimate.body["fields"]
+    null_estimate = next(
+        st for st in build_plan(SAMPLE, cloud_settings(jira_story_points_field="customfield_1")).steps if st.local_id == "E2-T2"
+    )
+    assert "customfield_1" not in null_estimate.body["fields"]
 
 
 def test_labels_sanitized_in_plan() -> None:

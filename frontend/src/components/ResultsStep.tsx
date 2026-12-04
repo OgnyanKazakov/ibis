@@ -23,11 +23,11 @@ export function ResultsStep({ draft }: StepProps) {
 
   if (!runId) return <p>No Jira run has been started from this draft yet.</p>;
 
-  const resume = async () => {
+  const resume = async (useCurrentMapping = false) => {
     setResuming(true);
     setActionError(null);
     try {
-      restart(await api.resumeRun(runId));
+      restart(await api.resumeRun(runId, useCurrentMapping));
     } catch (e) {
       setActionError(e);
     } finally {
@@ -72,6 +72,11 @@ export function ResultsStep({ draft }: StepProps) {
               {isActive(run) && <progress max={total} value={created} aria-label="Progress" />}
             </p>
             {run.error && <p className="run-error">{run.error}</p>}
+            {run.mapping_versions.length > 0 && (
+              <p className="hint" aria-label="Jira mapping versions">
+                Jira mapping: {run.mapping_versions.map((v) => `v${v}`).join(" → ")}
+              </p>
+            )}
             <p className="hint">
               Every issue carries the label <code>{run.label}</code>, so the batch can be found in Jira with{" "}
               <code>labels = {run.label}</code>.
@@ -79,9 +84,20 @@ export function ResultsStep({ draft }: StepProps) {
           </div>
           {(run.status === "partial" || run.status === "failed_preflight") && (
             <div className="actions">
-              <button type="button" className="primary" disabled={resuming} onClick={resume}>
+              <button type="button" className="primary" disabled={resuming} onClick={() => resume()}>
                 {resuming ? "Resuming…" : "Resume"}
               </button>
+              {run.active_mapping_version !== null && run.active_mapping_version !== run.mapping_version && (
+                <>
+                  <button type="button" disabled={resuming} onClick={() => resume(true)}>
+                    Resume with current mapping (v{run.active_mapping_version})
+                  </button>
+                  <small>
+                    Resume keeps the Jira mapping this run started with (v{run.mapping_version}). Use the current one if you
+                    fixed the mapping in Settings.
+                  </small>
+                </>
+              )}
             </div>
           )}
           <table className="items" aria-label="Run items">

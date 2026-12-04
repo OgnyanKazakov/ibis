@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import type { Draft, Project } from "../api/types";
 import { useAppInfo } from "../App";
 import { fromEpicsProposal } from "../model/backlog";
+import { localRecord } from "../model/provenance";
 import { confirmAction, ErrorNotice } from "./common";
 import type { StepProps } from "./DraftView";
 
@@ -73,7 +74,9 @@ export function SpecStep({ draft, handle }: StepProps) {
         spec_text: draft.spec_text,
         project_key: draft.project_key,
         extra_instructions: draft.extra_instructions || null,
+        draft_id: draft.id,
       });
+      handle.merge((d) => ({ ...d, proposals: [localRecord("epics", [], proposal), ...d.proposals] }));
       handle.edit((d) => ({ ...d, backlog: fromEpicsProposal(proposal) }));
       handle.goTo("epics");
     } catch (e) {
